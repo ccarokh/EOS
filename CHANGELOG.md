@@ -42,6 +42,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   charging, also in the automatic runs. `vehicle_available` of a planning request replaces the
   windows of the vehicles it names for that run. If the windows leave no slot before the deadline,
   the target applies at the end of the horizon, with the warning `vehicle_deadline_adjusted`.
+  The Home Assistant adapter can set the windows from an entity with JSON text.
 
 ### Forecasts and measurements
 

@@ -190,6 +190,22 @@ The configuration key is the `/`-separated path of the setting. Devices are addr
 existing settings are updated: a path that names no setting, e.g. a device that is not configured,
 is reported as an error in the EOS log. An entity that is unavailable or unknown leaves the configured value unchanged.
 
+#### Absences of an electric vehicle
+
+The `absence_time_windows` of an electric vehicle can follow an entity, e.g. a template sensor that
+reads a calendar. Map `devices/electric_vehicles/ev1/absence_time_windows` to an entity whose state
+is the windows as JSON text:
+
+```json
+{"windows":[{"start_time":"18:00","duration":"3 days","date":"2026-07-17"}]}
+```
+
+The text replaces the configured windows. `{"windows":[]}` means that the vehicle is never away. A
+text that is not valid is reported as an error in the EOS log and leaves the windows unchanged.
+Home Assistant limits the state of an entity to 255 characters. This is enough for three windows
+like the one above without spaces. The fields are described in
+the [time window configuration](#configtimewindow-page).
+
 ### 3.2 Device measurement entity IDs
 
 EOS retrieves **measurement values** that describe the *current state* of devices, such as:

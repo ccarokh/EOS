@@ -76,6 +76,7 @@ Measurements versus resolution
   callers resolve once at the measured operating point and convert.
 """
 
+import json
 import re
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
@@ -1495,6 +1496,20 @@ class BatteriesCommonSettings(DevicesBaseSettings):
             discharging_efficiency_curve=curve(power.get("discharging_efficiency_curve")),
             is_vehicle=is_vehicle,
         )
+
+    @field_validator("absence_time_windows", mode="before")
+    @classmethod
+    def parse_absence_time_windows(cls, v: Any) -> Any:
+        """Accept the windows also as JSON text, e.g. the state of a Home Assistant entity."""
+        if not isinstance(v, str):
+            return v
+        try:
+            return json.loads(v)
+        except ValueError as e:
+            raise ValueError(
+                "absence_time_windows as text must be JSON, "
+                f'e.g. {{"windows": [{{"start_time": "18:00", "duration": "3 days"}}]}}: {e}'
+            ) from e
 
     @field_validator("charge_rates", mode="before")
     def validate_and_sort_charge_rates(cls, v: Any) -> NDArray[Shape["*"], float]:

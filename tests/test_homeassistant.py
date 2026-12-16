@@ -662,6 +662,36 @@ class TestHomeAssistantConfigEntityIds:
         mock_logger.error.assert_called_once()
         assert config_key in mock_logger.error.call_args.args[0]
 
+    @pytest.mark.asyncio
+    async def test_the_absence_of_a_vehicle_follows_a_json_text(self, config, monkeypatch) -> None:
+        """A text entity sets, replaces and clears the windows; a broken text changes nothing."""
+        mock_logger = Mock()
+        monkeypatch.setattr(homeassistant_module, "logger", mock_logger)
+        configured = {"windows": [{"start_time": "10:00", "duration": "2 hours"}]}
+        config.merge_settings_from_dict(
+            {"devices": {"electric_vehicles": {"ev1": {"absence_time_windows": configured}}}}
+        )
+        key = "devices/electric_vehicles/ev1/absence_time_windows"
+        trip = '{"windows":[{"start_time":"18:00","duration":"3 days","date":"2026-07-17"}]}'
+
+        def starts() -> Optional[list[str]]:
+            windows = config.devices.electric_vehicles["ev1"].absence_time_windows
+            return None if windows is None else [f"{w.start_time:HH:mm}" for w in windows.windows]
+
+        for state, expected, errors in (
+            ("unavailable", ["10:00"], 0),
+            (trip, ["18:00"], 0),
+            ("", ["18:00"], 1),
+            (trip[:-5], ["18:00"], 2),  # cut off
+            ('{"windows":[]}', [], 2),
+            (trip, ["18:00"], 2),
+            ("null", None, 2),
+        ):
+            await self._sync(config, {key: "sensor.ev1_absence"}, {"sensor.ev1_absence": state})
+            assert starts() == expected, state
+            assert mock_logger.error.call_count == errors, state
+        assert "must be JSON" in mock_logger.error.call_args.args[0]
+
 
 class _ApiAccessHarness:
     """Provide the adapter settings needed to address the Home Assistant REST API."""
