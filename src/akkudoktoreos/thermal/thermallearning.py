@@ -29,6 +29,14 @@ RoomModel = ThermalRC2Parameters | ThermalBuildingRC2Parameters
 # knows the heat pump passes its size instead (``min_model_input_w``).
 DEFAULT_MIN_MODEL_INPUT_W = -30000.0
 
+# Length of the windows of ``fit_room_model`` in five-minute steps: 30 minutes to fit the
+# parameters, three hours to compare the model with persistence. Within 30 minutes the
+# temperature of a heavy or well insulated room hardly moves, so the comparison would judge the
+# noise and resolution of the sensor instead of the model. Three hours are a choice from measured
+# horizons (30 minutes, 3, 6 and 12 hours on artificial houses), not a derived value.
+FIT_WINDOW_STEPS = 6
+ADMISSION_WINDOW_STEPS = 36
+
 
 def measured_samples(samples: list[MeasurementSample], now: datetime) -> list[MeasurementSample]:
     """Keep causal, finite measured replacements; invalidation still ends a hold."""
@@ -363,12 +371,38 @@ def estimate_thermal_state(
 
 
 class ThermalFitResult(ThermalModel):
-    """Conditional parameter estimate and held-out known-input response error."""
+    """Conditional parameter estimate and held-out known-input response error.
+
+    Each error of the model has the error of persistence (the room keeps its temperature) on the
+    same held-out windows next to it. A model that is not better than that says nothing about the
+    room.
+    """
 
     model: ThermalBuildingRC2Parameters | ThermalRC2Parameters
     training_intervals: int
     validation_origins: int
-    heldout_known_input_mae_c: FiniteNumber = Field(ge=0)
+    heldout_known_input_mae_c: FiniteNumber = Field(
+        ge=0, description="Mean absolute error of the model over 30 minutes [K]."
+    )
+    heldout_persistence_mae_c: FiniteNumber = Field(
+        ge=0, description="Mean absolute error of persistence over the same 30 minutes [K]."
+    )
+    validation_origins_3h: int = Field(
+        ge=1, description="Number of held-out windows of three hours."
+    )
+    heldout_known_input_mae_3h_c: FiniteNumber = Field(
+        ge=0, description="Mean absolute error of the model over three hours [K]."
+    )
+    heldout_persistence_mae_3h_c: FiniteNumber = Field(
+        ge=0, description="Mean absolute error of persistence over the same three hours [K]."
+    )
+    parameters_at_bound: dict[str, Literal["lower", "upper"]] = Field(
+        default_factory=dict,
+        description=(
+            "Parameters at a bound of the search range, so the data did not determine them. The "
+            "model can still predict well, e.g. the mass of a room without a separate mass."
+        ),
+    )
     fitted_until: datetime
     input_basis: Literal["electric", "thermal"]
     physical_savings_proven: bool = False
@@ -384,9 +418,26 @@ def fit_room_model(
 ) -> ThermalFitResult:
     """Fit bounded positive RC2 rates using 30-minute windows and held-out final third.
 
+    The model is admitted if its mean error over three hours is below that of persistence (the
+    room keeps its temperature) on the same held-out windows, and its mean error over 30 minutes
+    is at most 0.75 K. Parameters at a bound of the search range are reported, not rejected.
+
     Inputs are a preserved five-minute grid. Missing intervals are not squeezed
     together. Validation uses future *measured* power, an explicitly known-input
     component test, not an ex-ante controller/energy forecast.
+
+    Args:
+        times: Five-minute grid of the samples.
+        room_c: Room temperature [°C], None where it is missing.
+        outdoor_c: Outdoor temperature [°C], None where it is missing.
+        input_w: Electric power or heat of the heat source [W], None where it is missing.
+        input_basis: Whether ``input_w`` is electric power or heat.
+
+    Returns:
+        The fitted model with its held-out errors.
+
+    Raises:
+        ValueError: If the data is not usable or the model is not admitted.
     """
     from scipy.optimize import least_squares
 
@@ -404,9 +455,15 @@ def fit_room_model(
     power = np.array([np.nan if value is None else value for value in input_w])
     valid = np.isfinite(room) & np.isfinite(outside) & np.isfinite(power) & (power >= 0)
     split = n * 2 // 3
-    origins = [i for i in range(0, n - 6, 6) if valid[i : i + 7].all()]
-    train, test = [i for i in origins if i + 6 < split], [i for i in origins if i >= split]
-    if len(train) < 20 or len(test) < 8 or np.nanstd(power[:split]) < 50:
+
+    def window_origins(steps: int) -> list[int]:
+        return [i for i in range(0, n - steps, 6) if valid[i : i + steps + 1].all()]
+
+    origins = window_origins(FIT_WINDOW_STEPS)
+    train = [i for i in origins if i + FIT_WINDOW_STEPS < split]
+    test = [i for i in origins if i >= split]
+    test_3h = [i for i in window_origins(ADMISSION_WINDOW_STEPS) if i >= split]
+    if min(len(test), len(test_3h)) < 8 or len(train) < 20 or np.nanstd(power[:split]) < 50:
         raise ValueError("Insufficient covered heating variation or held-out calibration windows")
 
     def model_from(theta: np.ndarray) -> RoomModel:
@@ -422,7 +479,7 @@ def fit_room_model(
             else ThermalBuildingRC2Parameters(**common, heat_gain_kelvin_per_kwh=float(gain))
         )
 
-    def errors(theta: np.ndarray, selected: list[int]) -> np.ndarray:
+    def errors(theta: np.ndarray, selected: list[int], steps: int = FIT_WINDOW_STEPS) -> np.ndarray:
         model = model_from(theta)
         transition = rc2_transition(model, 300)
         mass = np.empty(n)
@@ -435,16 +492,27 @@ def fit_room_model(
         output = []
         for origin in selected:
             state = np.array([room[origin], mass[origin]])
-            for k in range(origin, origin + 6):
+            for k in range(origin, origin + steps):
                 state = (
                     transition[:2, :2] @ state
                     + transition[:2, 2] * power[k]
                     + transition[:2, 3] * outside[k]
                 )
-            output.append(state[0] - room[origin + 6])
+            output.append(state[0] - room[origin + steps])
         return np.asarray(output)
 
-    lower, upper = np.log([0.002, 0.005, 0.2, 0.02]), np.log([1.0, 5.0, 40.0, 30.0])
+    def persistence_mae(selected: list[int], steps: int) -> float:
+        start = np.array(selected)
+        return float(np.mean(np.abs(room[start] - room[start + steps])))
+
+    gain = "electric_gain" if input_basis == "electric" else "heat_gain"
+    bounds = {
+        "room_loss_per_hour": (0.002, 1.0),
+        "room_mass_exchange_per_hour": (0.005, 5.0),
+        "mass_capacity_ratio": (0.2, 40.0),
+        f"{gain}_kelvin_per_kwh": (0.02, 30.0),
+    }
+    lower, upper = np.log(list(bounds.values())).T
 
     def training_errors(theta: np.ndarray) -> np.ndarray:
         return errors(theta, train)
@@ -460,11 +528,28 @@ def fit_room_model(
     score = float(np.mean(np.abs(errors(fit.x, test))))
     if not fit.success or not math.isfinite(score) or score > 0.75:
         raise ValueError("Known-input held-out room model does not meet the 0.75 K admission bound")
+    score_3h = float(np.mean(np.abs(errors(fit.x, test_3h, ADMISSION_WINDOW_STEPS))))
+    persistence_3h = persistence_mae(test_3h, ADMISSION_WINDOW_STEPS)
+    if not score_3h < persistence_3h:
+        raise ValueError(
+            "Known-input held-out room model is not better than an unchanged room temperature "
+            f"over three hours ({score_3h:.3f} K against {persistence_3h:.3f} K)"
+        )
+    at_bound: dict[str, Literal["lower", "upper"]] = {}
+    for name, value, low, high in zip(bounds, fit.x, lower, upper):
+        # The solver stays just inside the bounds; on the log scale this is 0.1 %.
+        if min(value - low, high - value) < 1e-3:
+            at_bound[name] = "lower" if value - low < high - value else "upper"
     return ThermalFitResult(
         model=model_from(fit.x),
         training_intervals=len(train) * 6,
         validation_origins=len(test),
         heldout_known_input_mae_c=score,
+        heldout_persistence_mae_c=persistence_mae(test, FIT_WINDOW_STEPS),
+        validation_origins_3h=len(test_3h),
+        heldout_known_input_mae_3h_c=score_3h,
+        heldout_persistence_mae_3h_c=persistence_3h,
+        parameters_at_bound=at_bound,
         fitted_until=times[split],
         input_basis=input_basis,
     )

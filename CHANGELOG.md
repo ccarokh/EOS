@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+### Planning and control
+
+- **Room models.** `fit_room_model` rejects a model that predicts the room temperature over three
+  hours no better than assuming it stays the same. The result has the errors of both over 30
+  minutes and three hours, and the parameters at a bound of the search range.
+
 ## 0.4.1
 
 - **Removed devices stay removed.** Devices left out of a group set with

@@ -366,10 +366,27 @@ def test_fit_known_rc2_response_beats_persistence_without_claiming_savings(synth
     assert result.physical_savings_proven is False
     assert result.training_intervals >= 120 and result.validation_origins >= 8
     assert result.fitted_until == times[len(times) * 2 // 3]
-    origins = range(len(times) * 2 // 3, len(times) - 6, 6)
-    persistence = np.mean([abs(room[k + 6] - room[k]) for k in origins])
-    assert result.heldout_known_input_mae_c < 0.05
-    assert result.heldout_known_input_mae_c < persistence / 3
+    for steps, count, model_error, persistence in (
+        (
+            6,
+            result.validation_origins,
+            result.heldout_known_input_mae_c,
+            result.heldout_persistence_mae_c,
+        ),
+        (
+            36,
+            result.validation_origins_3h,
+            result.heldout_known_input_mae_3h_c,
+            result.heldout_persistence_mae_3h_c,
+        ),
+    ):
+        origins = range(len(times) * 2 // 3, len(times) - steps, 6)
+        assert count == len(origins)
+        assert persistence == pytest.approx(
+            np.mean([abs(room[k + steps] - room[k]) for k in origins])
+        )
+        assert model_error < 0.05
+        assert model_error < persistence / 3
 
 
 def test_fit_preserves_missing_rows_instead_of_compressing_time(synthetic_room):
@@ -399,8 +416,7 @@ def test_fit_unused_future_tail_cannot_change_parameters_or_forecasts(synthetic_
     changed_outside[-5:] = [-50.0] * 5
     changed_power[-5:] = [30000.0] * 5
     poisoned = fit_room_model(times, changed_room, changed_outside, changed_power)
-    assert poisoned.model.model_dump() == baseline.model.model_dump()
-    assert poisoned.heldout_known_input_mae_c == baseline.heldout_known_input_mae_c
+    assert poisoned.model_dump() == baseline.model_dump()
 
 
 def test_fit_heldout_targets_do_not_train_the_parameters(synthetic_room):
@@ -467,3 +483,95 @@ def test_fit_rejects_unusable_or_ambiguous_input_contract(synthetic_room, proble
         times = [value.replace(tzinfo=None) for value in times]
     with pytest.raises(ValueError):
         fit_room_model(times, room, outside, power, **options)
+
+
+class TestRoomModelAdmission:
+    """``fit_room_model`` admits a model only if it beats an unchanged room temperature."""
+
+    @staticmethod
+    def house(
+        days: int,
+        seed: int,
+        *,
+        air_kwh_per_k: float = 1.5,
+        loss_kw_per_k: float = 0.18,
+        mass_exchange_kw_per_k: float = 0.9,
+        floor_heating: bool = False,
+    ) -> tuple[list[Any], list[float | None], list[float | None], list[float | None]]:
+        """Simulate an artificial house with sun and a sensor of 0.1 K resolution.
+
+        Radiators heat the air and follow a setpoint with night setback. Floor heating heats the
+        structure (8 kWh/K), in blocks of two hours.
+        """
+        rng = np.random.default_rng(seed)
+        mean_outdoor, mean_sun = rng.normal(3, 3, days), rng.uniform(0, 1.2, days)
+        air, mass, on = 21.0, 21.0, True
+        room: list[float | None] = []
+        outdoor: list[float | None] = []
+        power: list[float | None] = []
+        for k in range(days * 288):
+            hour = k % 288 / 12
+            outside = float(mean_outdoor[k // 288]) + 3 * math.sin((hour - 9) / 12 * math.pi)
+            sun = float(mean_sun[k // 288]) * math.sin((hour - 8) / 8 * math.pi)
+            sun = sun if 8 < hour < 16 else 0.0
+            need = loss_kw_per_k * (21 - outside)
+            if not floor_heating:
+                setpoint = 21 if 6 <= hour < 22 else 19
+                heat = min(6.0, max(0.0, need + 3 * (setpoint - air)))
+            else:
+                if k % 24 == 0:
+                    on = bool(rng.random() < need / 6 + 0.5 * (21 - air))
+                heat = 6.0 * on
+            room.append(round(air + float(rng.normal(0, 0.02)), 1))
+            outdoor.append(outside)
+            power.append(1000 * heat)
+            to_air, to_mass = (0.0, heat) if floor_heating else (heat, 0.0)
+            for _ in range(5):  # minutes
+                flow = mass_exchange_kw_per_k * (mass - air)
+                air += (loss_kw_per_k * (outside - air) + flow + sun + to_air) / air_kwh_per_k / 60
+                mass += (to_mass - flow) / 8 / 60
+        times = [NOW + timedelta(minutes=5 * k) for k in range(len(room))]
+        return times, room, outdoor, power
+
+    def test_a_house_with_radiators_is_clearly_better_over_three_hours(self):
+        result = fit_room_model(*self.house(4, 0), input_basis="thermal")
+        assert result.heldout_known_input_mae_3h_c < 0.5 * result.heldout_persistence_mae_3h_c
+        assert result.parameters_at_bound == {}
+
+    def test_a_model_worse_than_an_unchanged_temperature_is_rejected(self):
+        """The heat of a slow floor reaches the room later than the model can tell."""
+        house = self.house(2, 0, floor_heating=True, mass_exchange_kw_per_k=0.6)
+        with pytest.raises(ValueError, match="not better than an unchanged room temperature"):
+            fit_room_model(*house, input_basis="thermal")
+
+    def test_a_well_insulated_house_is_not_judged_over_30_minutes(self):
+        """It hardly cools down in this time, so the resolution of the sensor decides there."""
+        result = fit_room_model(*self.house(4, 0, loss_kw_per_k=0.015), input_basis="thermal")
+        assert result.heldout_known_input_mae_c > result.heldout_persistence_mae_c
+        assert result.heldout_known_input_mae_3h_c < result.heldout_persistence_mae_3h_c
+
+    @pytest.mark.parametrize(
+        ("seed", "settings", "advantage"),
+        [
+            # A light house without a separate mass: the model is good all the same.
+            (0, {"air_kwh_per_k": 5.0, "mass_exchange_kw_per_k": 0.0}, 0.5),
+            # A slow floor: admitted although the model gives only a small advantage.
+            (4, {"floor_heating": True, "mass_exchange_kw_per_k": 0.6}, 1.0),
+        ],
+    )
+    def test_parameters_at_a_bound_are_reported_and_not_rejected(self, seed, settings, advantage):
+        result = fit_room_model(*self.house(4, seed, **settings), input_basis="thermal")
+        assert result.parameters_at_bound == {
+            "room_mass_exchange_per_hour": "lower",
+            "mass_capacity_ratio": "upper",
+        }
+        assert (
+            result.heldout_known_input_mae_3h_c < advantage * result.heldout_persistence_mae_3h_c
+        )
+
+    def test_gaps_that_leave_no_window_of_three_hours_are_rejected(self):
+        times, room, outdoor, power = self.house(4, 0)
+        for k in range(len(room) * 2 // 3, len(room), 24):
+            room[k] = None
+        with pytest.raises(ValueError, match="held-out calibration windows"):
+            fit_room_model(times, room, outdoor, power, input_basis="thermal")
