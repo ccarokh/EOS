@@ -97,7 +97,7 @@ drops it if the whole house gets more expensive.
 | Device | Control value per time slot |
 | --- | --- |
 | Battery | Discharge ceiling on levels (`discharge_rates`), grid charge level (`charge_rates`), PV charging on or off, PV charge limit (with `adapter_supports_pv_charge_limit` and an export limit), export level (direct marketing only) |
-| Electric vehicle | Charge level (`charge_rates`); a vehicle can be plugged in only part of the time (`vehicle_available`) and charge only from `charge_start_datetime` on |
+| Electric vehicle | Charge level (`charge_rates`); a vehicle can be away in recurring or dated windows (`absence_time_windows`), be plugged in only part of the time (`vehicle_available` of a request, which replaces the windows) and charge only from `charge_start_datetime` on |
 | Household appliance | Start slot of every cycle, out of the slots its windows, deadline, cycles per day and gap allow |
 | Heat pump | Heat power per slot, continuous from 0 to the maximum of the slot (the run share; below the first operating point the heat pump time-shares) |
 <!-- pyml enable line-length -->
@@ -319,7 +319,7 @@ adjusted; the log carries the same text.
 | `thermal_heat_plan_failed` | The solver could not compute the heat plan of the listed heat sources during the search (see the log); the heat plan of the other results was kept. The message gives how often. |
 | `thermal_protection_violated` | The planned room temperature of the zone of the listed heat source falls below its protection minimum, for example during a long heating block at frost. The block stays in force; the message names the zone, the first slot and the lowest temperature. |
 | `vehicle_target_unreachable` | The plan charges the vehicle as much as it can but does not reach its target by the deadline (or the end of the horizon). The message gives the state of charge reached and the shortfall. |
-| `vehicle_deadline_adjusted` | The deadline of the vehicle has passed or is shorter than one slot; the target is charged as early as possible. Or it is not after `charge_start_datetime`; the target then applies at the end of the horizon. |
+| `vehicle_deadline_adjusted` | The deadline of the vehicle has passed or is shorter than one slot; the target is charged as early as possible. Or it is not after `charge_start_datetime`, or `absence_time_windows` leave no slot to charge before it; the target then applies at the end of the horizon. |
 | `battery_soc_missing`, `vehicle_soc_missing` | Neither the request nor a fresh measurement gave the state of charge; the device is planned as 0 % (not a measurement). The message names the cause. |
 | `prediction_update_failed` | A prediction provider failed on update; the plan uses the predictions held from earlier updates. Missing values in the control horizon still stop the planning. The message names the cause. |
 <!-- pyml enable line-length -->
@@ -335,6 +335,9 @@ adjusted; the log carries the same text.
 `vehicle_available`, `heat_source_blocks` (periods in which a heat source must not run),
 `absences` and `changed_devices` (ids of devices an event concerns; they are planned first,
 starting from the last plan).
+
+`vehicle_available` replaces the `absence_time_windows` of the vehicles it names, for this run
+only. The automatic runs have no request values; they use the windows of the configuration.
 
 ### Operation modes
 

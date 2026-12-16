@@ -310,6 +310,39 @@ def test_configured_contract_observes_the_vehicle_charge_start(
         assert not any(planned["ev_charge_hours_float"][:slots])
 
 
+def test_configured_contract_plans_around_the_vehicle_absence(
+    ems_world: EnergyManagement, config_eos: ConfigEOS
+) -> None:
+    """POST /v1/optimize uses the windows of the configuration; its response has no such field."""
+    configure(config_eos, SIMPLE_DEVICES, interval=3600, horizon=24)
+    client = TestClient(eos.app)
+    series = forecast_series("optimize_input_1.json", 3600)
+    body = {
+        "soc": SIMPLE_SOC,
+        "forecasts": {
+            "pv_prognose_wh": series["pv_forecast_wh"],
+            "gesamtlast": series["total_load"],
+            "strompreis_euro_pro_wh": series["electricity_price_per_wh"],
+            "einspeiseverguetung_euro_pro_wh": series["feed_in_tariff_per_wh"],
+        },
+    }
+    path = "/v1/config/devices/electric_vehicles/ev1/absence_time_windows"
+    yesterday = to_datetime(in_timezone=config_eos.general.timezone).subtract(days=1)
+    for duration, charges in (("3 hours", True), ("4 days", False)):
+        window = {
+            "start_time": "00:00",
+            "duration": duration,
+            "date": yesterday.to_date_string(),
+        }
+        answer = client.put(path, json={"windows": [window]})
+        assert answer.status_code == 200, answer.text
+        response = client.post("/v1/optimize", json=body)
+        assert response.status_code == 200, response.text
+        planned = response.json()
+        assert any(planned["ev_charge_hours_float"]) is charges
+        assert "absence_time_windows" not in planned["parameters"]["ev"]
+
+
 def test_integer_fields_of_the_legacy_response_are_rounded_not_truncated(ems_world, config_eos):
     configure(config_eos, SIMPLE_DEVICES, interval=900, horizon=24)
     series = forecast_series("optimize_input_1.json", 900)
@@ -367,10 +400,8 @@ def test_multibattery_v1_rejection_prevents_incompatible_dispatch(ems_world, con
     assert ems_world.adapter.update_data.await_count == 1
 
 
-@pytest.mark.asyncio
-async def test_scheduled_run_and_empty_v1_request_use_configured_forecasts(
-    ems_world, config_eos, monkeypatch
-):
+def provide_configured_forecasts(config_eos, monkeypatch):
+    """Let a run without request values plan from ``START`` with the forecasts of a test input."""
     from unittest.mock import AsyncMock
 
     import numpy as np
@@ -379,7 +410,6 @@ async def test_scheduled_run_and_empty_v1_request_use_configured_forecasts(
     from akkudoktoreos.optimization.request import PlanningRequest
     from akkudoktoreos.optimization.request import grid as grid_module
 
-    configure(config_eos, SIMPLE_DEVICES)
     config_eos.set_nested_value("ems/mode", "OPTIMIZATION")
     clock = ems.to_datetime
 
@@ -400,6 +430,32 @@ async def test_scheduled_run_and_empty_v1_request_use_configured_forecasts(
 
     monkeypatch.setattr(PlanningRequest, "prediction", Mock(update_data=AsyncMock()))
     monkeypatch.setattr(grid_module, "bounded_forecast_array", read)
+    return series
+
+
+@pytest.mark.asyncio
+async def test_a_scheduled_run_plans_around_the_vehicle_absence(ems_world, config_eos, monkeypatch):
+    """The automatic run has no request; the windows of the configuration apply."""
+    from akkudoktoreos.core import ems
+
+    absence = {"windows": [{"start_time": "09:00", "end_time": "22:00"}]}
+    vehicle = {**SIMPLE_DEVICES["electric_vehicles"]["ev1"], "absence_time_windows": absence}
+    configure(config_eos, {**SIMPLE_DEVICES, "electric_vehicles": {"ev1": vehicle}})
+    provide_configured_forecasts(config_eos, monkeypatch)
+    await ems.ems_manage_energy()
+    charge = ems_world.ohmrakel42_solution().controls["ev1_charge"]
+    assert not any(charge[:12])  # the run starts at 10:00
+    assert any(charge[12:])
+
+
+@pytest.mark.asyncio
+async def test_scheduled_run_and_empty_v1_request_use_configured_forecasts(
+    ems_world, config_eos, monkeypatch
+):
+    from akkudoktoreos.core import ems
+
+    configure(config_eos, SIMPLE_DEVICES)
+    series = provide_configured_forecasts(config_eos, monkeypatch)
     await ems.ems_manage_energy()
     assert ems_world.ohmrakel42_solution() is not None
     assert ems_world.plan() is not None

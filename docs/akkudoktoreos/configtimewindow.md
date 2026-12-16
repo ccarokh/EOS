@@ -7,6 +7,8 @@
 
 The `TimeWindowSequence` model configures allowed time slots for home appliance runs.
 It contains a collection of `TimeWindow` objects that define when appliances can operate.
+Electric vehicles use the same model for the opposite: the times in which they are away and
+cannot charge (see [Absences of Electric Vehicles](#absences-of-electric-vehicles)).
 
 Each window specifies a start time, a duration, and optional restrictions on the calendar
 date when the window starts.
@@ -872,6 +874,33 @@ An empty `windows` array defines a sequence with no available windows:
   "windows": []
 }
 ```
+
+## Absences of Electric Vehicles
+
+In `absence_time_windows` of an electric vehicle, the windows are the times in which the vehicle
+is **away** and cannot charge. They are local times of the configured location. This vehicle is
+away every Thursday from 10:00 to 12:00, every night from Friday to Saturday, and once for three
+days:
+
+```json
+{
+  "absence_time_windows": {
+    "windows": [
+      { "start_time": "10:00", "duration": "2 hours", "day_of_week": 3 },
+      { "start_time": "22:00", "end_time": "06:00", "day_of_week": 4 },
+      { "start_time": "18:00", "duration": "3 days", "date": "2026-07-17" }
+    ]
+  }
+}
+```
+
+- A time slot that overlaps a window is not used for charging, even if only a part of it does.
+- No windows mean that the vehicle is never away.
+- `vehicle_available` of a planning request replaces the windows of the vehicle for that run.
+- `charge_start_datetime` applies in addition.
+- If the windows leave no slot to charge before the deadline of the vehicle, its target applies
+  at the end of the optimization horizon, and the plan has the warning
+  `vehicle_deadline_adjusted`.
 
 ## Validation Rules
 

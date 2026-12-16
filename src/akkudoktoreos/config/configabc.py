@@ -436,10 +436,7 @@ class TimeWindow(SettingsBaseModel):
         """
         current_day = start_of_day(date_time)
 
-        # Include earlier starts for overnight and multi-day durations. One
-        # extra calendar day covers shorter days at daylight saving transitions.
-        days_back = max(1, math.ceil(self.duration.total_seconds() / 86400) + 1)
-        for offset in range(days_back + 1):
+        for offset in range(self._days_back() + 1):
             start_day = current_day.subtract(days=offset)
             if not self._matches_start_date(start_day):
                 continue
@@ -455,6 +452,43 @@ class TimeWindow(SettingsBaseModel):
             return True
 
         return False
+
+    def overlaps(self, start: DateTime, end: DateTime) -> bool:
+        """Check whether a period shares any time with a window.
+
+        Both the period and the window exclude their end, so a period that ends when the
+        window starts does not overlap it. As in ``contains()``, the date, weekday and month
+        restrictions apply to the start date of the window.
+
+        Args:
+            start: Start of the period. Its timezone is used to interpret the configured
+                wall-clock times.
+            end: Exclusive end of the period, in the same timezone.
+
+        Returns:
+            True if an applicable window and the period have any time in common.
+        """
+        first_day = start_of_day(start).subtract(days=self._days_back())
+        start_day = start_of_day(end)
+        while (start_day - first_day).total_seconds() >= 0:
+            if self._matches_start_date(start_day):
+                window_start, window_end = self._window_start_end(start_day)
+                if (
+                    (window_end - window_start).total_seconds() > 0
+                    and (end - window_start).total_seconds() > 0
+                    and (window_end - start).total_seconds() > 0
+                ):
+                    return True
+            start_day = start_day.subtract(days=1)
+        return False
+
+    def _days_back(self) -> int:
+        """Return how many days before a moment a window that contains it can start.
+
+        This covers overnight windows and durations over several days. One extra calendar day
+        covers shorter days at daylight saving transitions.
+        """
+        return max(1, math.ceil(self.duration.total_seconds() / 86400) + 1)
 
     def earliest_start_time(
         self, duration: Duration, reference_date: Optional[DateTime] = None
@@ -584,6 +618,18 @@ class TimeWindowSequence(SettingsBaseModel, Generic[TimeWindowT]):
             bool: True if any time window contains the datetime (and optional duration), False if no windows.
         """
         return any(window.contains(date_time, duration) for window in self.windows)
+
+    def overlaps(self, start: DateTime, end: DateTime) -> bool:
+        """Check if a period shares any time with a window of the sequence.
+
+        Args:
+            start: Start of the period.
+            end: Exclusive end of the period, in the same timezone.
+
+        Returns:
+            bool: True if any time window overlaps the period, False if no windows.
+        """
+        return any(window.overlaps(start, end) for window in self.windows)
 
     def earliest_start_time(
         self, duration: Duration, reference_date: Optional[DateTime] = None

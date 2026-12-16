@@ -127,7 +127,8 @@ class PlanningRequest(ConfigMixin, MeasurementMixin, PredictionMixin, PydanticBa
         default_factory=dict,
         description=(
             "Per vehicle id whether it is plugged in, one value per slot from the run on. "
-            "A vehicle without an entry is plugged in all the time."
+            "An entry replaces the 'absence_time_windows' of this vehicle for the run. A vehicle "
+            "without an entry is plugged in outside these windows."
         ),
     )
 

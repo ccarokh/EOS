@@ -940,6 +940,229 @@ async def test_a_duration_that_ends_at_the_charge_start_is_not_after_it(
     assert task.objective.vehicle_targets[0].deadline_slot == (None if warned else 1)
 
 
+class TestVehicleAbsence:
+    """``absence_time_windows`` keep a vehicle from charging while it is away."""
+
+    SOC: dict[str, float] = {"bat1": 50, "ev1": 70}
+    MIDDAY = {"start_time": "12:00", "duration": "2 hours"}
+
+    @staticmethod
+    def devices(*windows: dict[str, Any], **settings: Any) -> dict[str, Any]:
+        """A house battery and one vehicle that is away in the windows."""
+        absence = {"absence_time_windows": {"windows": list(windows)}}
+        return vehicle_devices({**VEHICLE, **absence, **settings})
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("windows", "away"),
+        [
+            # The run starts on Wednesday at 10:00 with slots of one hour.
+            ([{"start_time": "12:00", "duration": "2 hours"}], range(2, 4)),
+            ([{"start_time": "12:59", "end_time": "13:01"}], range(2, 4)),  # parts of two slots
+            ([{"start_time": "22:00", "duration": "8 hours", "day_of_week": 2}], range(12, 20)),
+            ([{"start_time": "22:00", "duration": "8 hours", "day_of_week": 1}], range(0)),
+            # Over several days: away now and back at 18:00, and away beyond the horizon.
+            ([{"start_time": "18:00", "duration": "2 days", "date": "2026-09-14"}], range(8)),
+            ([{"start_time": "18:00", "duration": "3 days", "date": "2026-09-15"}], range(24)),
+            (
+                [
+                    {"start_time": "12:00", "duration": "1 hour"},
+                    {"start_time": "13:00", "duration": "1 hour"},
+                ],
+                range(2, 4),
+            ),
+        ],
+    )
+    async def test_every_slot_that_overlaps_a_window_is_unavailable(
+        self,
+        windows: list[dict[str, Any]],
+        away: range,
+        config_eos: ConfigEOS,
+        fake_measurement: Any,
+    ) -> None:
+        task = await resolve_task(config_eos, self.devices(*windows), self.SOC)
+        assert task.problem.vehicles[0].available == tuple(slot not in away for slot in range(24))
+        assert task.warnings == ()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("end", "present"), [("10:05", True), ("10:08", True), ("10:09", False)])
+    async def test_the_running_slot_counts_from_the_planning_time(
+        self, end: str, present: bool, config_eos: ConfigEOS, fake_measurement: Any
+    ) -> None:
+        """A vehicle that returned since the slot began can charge at once."""
+        task = await resolve_task(
+            config_eos,
+            self.devices({"start_time": "08:00", "end_time": end}),
+            self.SOC,
+            interval=900,
+            start="2026-09-16T10:08:00+02:00",
+        )
+        available = task.problem.vehicles[0].available
+        assert available is not None
+        assert available[0] is present
+        assert all(available[1:88])  # until 08:00 of the next day
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("start", "away"),
+        [
+            # 01:00-04:00 lasts two hours in spring and four in autumn.
+            ("2026-03-28T22:00:00+01:00", range(3, 5)),
+            ("2026-10-24T22:00:00+02:00", range(3, 7)),
+        ],
+    )
+    async def test_a_window_over_a_clock_change(
+        self, start: str, away: range, config_eos: ConfigEOS, fake_measurement: Any
+    ) -> None:
+        devices = self.devices({"start_time": "01:00", "end_time": "04:00"})
+        task = await resolve_task(config_eos, devices, self.SOC, start=start, horizon=12)
+        assert task.problem.vehicles[0].available == tuple(slot not in away for slot in range(12))
+
+    @pytest.mark.asyncio
+    async def test_the_windows_are_local_times_of_the_location(
+        self, config_eos: ConfigEOS, fake_measurement: Any, set_other_timezone: Any
+    ) -> None:
+        """Neither the timezone of the host nor that of the run start shifts them."""
+        set_other_timezone("Asia/Singapore")
+        config_eos.merge_settings_from_dict({"general": {"timezone_override": "Europe/Berlin"}})
+        await resolve_task(config_eos, self.devices(self.MIDDAY), self.SOC)
+        ems_eos.set_start_datetime(to_datetime("2026-09-16T08:00:00+00:00", in_timezone="UTC"), 3600)
+        task = await PlanningRequest(
+            soc=self.SOC,
+            forecasts=RuntimeForecasts(**forecast_series("optimize_input_1.json", 3600)),
+        ).resolve()
+        assert task.problem.vehicles[0].available == tuple(s not in (2, 3) for s in range(24))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("absence", [{}, {"absence_time_windows": None}, None])
+    async def test_without_windows_the_vehicle_is_never_away(
+        self, absence: Any, config_eos: ConfigEOS, fake_measurement: Any
+    ) -> None:
+        devices = self.devices() if absence is None else vehicle_devices({**VEHICLE, **absence})
+        task = await resolve_task(config_eos, devices, self.SOC)
+        assert task.problem.vehicles[0].available is None
+
+    @pytest.mark.asyncio
+    async def test_a_stationary_battery_ignores_the_windows(
+        self, config_eos: ConfigEOS, fake_measurement: Any
+    ) -> None:
+        devices = vehicle_devices({**VEHICLE})
+        devices["batteries"]["bat1"] = {
+            **BATTERY,
+            "absence_time_windows": {"windows": [self.MIDDAY]},
+        }
+        task = await resolve_task(config_eos, devices, self.SOC)
+        assert task.problem.batteries[0].available is None
+        assert task.problem.vehicles[0].available is None
+
+    @pytest.mark.asyncio
+    async def test_the_plug_in_times_of_the_request_replace_the_windows(
+        self, config_eos: ConfigEOS, fake_measurement: Any
+    ) -> None:
+        devices = self.devices(self.MIDDAY)
+        devices["electric_vehicles"]["ev2"] = dict(devices["electric_vehicles"]["ev1"])
+        plugged_in = [slot < 10 for slot in range(24)]
+        task = await resolve_task(
+            config_eos,
+            devices,
+            {**self.SOC, "ev2": 70},
+            request_extra={"vehicle_available": {"ev1": plugged_in}},
+        )
+        assert task.problem.vehicles[0].available == tuple(plugged_in)
+        assert task.problem.vehicles[1].available == tuple(s not in (2, 3) for s in range(24))
+
+    @pytest.mark.asyncio
+    async def test_a_deadline_is_kept_if_the_request_says_the_vehicle_is_present(
+        self, config_eos: ConfigEOS, fake_measurement: Any
+    ) -> None:
+        """The replaced windows no longer move it to the end of the horizon."""
+        devices = self.devices(
+            {"start_time": "08:00", "end_time": "18:00"},
+            min_soc_deadline_datetime="2026-09-16T14:00:00+02:00",
+        )
+        task = await resolve_task(
+            config_eos,
+            devices,
+            self.SOC,
+            request_extra={"vehicle_available": {"ev1": [True] * 24}},
+        )
+        assert task.objective.vehicle_targets[0].deadline_slot == 4
+        assert task.warnings == ()
+
+    @pytest.mark.asyncio
+    async def test_the_charge_start_applies_in_addition(
+        self, config_eos: ConfigEOS, fake_measurement: Any
+    ) -> None:
+        devices = self.devices(self.MIDDAY, charge_start_datetime="2026-09-16T11:00:00+02:00")
+        task = await resolve_task(config_eos, devices, self.SOC)
+        assert task.problem.vehicles[0].available == tuple(s not in (0, 2, 3) for s in range(24))
+
+    @pytest.mark.asyncio
+    async def test_the_plan_charges_only_while_the_vehicle_is_present(
+        self, config_eos: ConfigEOS, fake_measurement: Any
+    ) -> None:
+        """Also if the search starts from a plan that charges during the absence."""
+        free = await resolve_task(config_eos, vehicle_devices({**VEHICLE}), self.SOC)
+        before = run_planning(free)
+        used = np.flatnonzero(before.plan.vehicle_charge[0])
+        assert used.size  # away at exactly the hours the free plan charges in
+        windows = [
+            {"start_time": f"{(10 + int(slot)) % 24:02d}:00", "duration": "1 hour"}
+            for slot in used
+        ]
+        task = await resolve_task(config_eos, self.devices(*windows), self.SOC)
+        for outcome in (
+            run_planning(task),
+            run_planning(task, warm_start_of(free, before.plan), ("ev1",)),
+        ):
+            assert not outcome.plan.vehicle_charge[0, used].any()
+            assert outcome.plan.vehicle_charge[0].any()
+            assert outcome.breakdown.vehicle_target_penalty_eur == 0.0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("window", "settings", "deadline", "warned"),
+        [
+            # Away now until 18:00, the deadline falls into the absence.
+            (("08:00", "18:00"), {"min_soc_deadline_datetime": "2026-09-16T14:00:00+02:00"}, None, True),
+            (("08:00", "18:00"), {"min_soc_max_duration_h": 4.0}, None, True),
+            # One cause, one warning: also for a deadline that has passed meanwhile.
+            (("08:00", "18:00"), {"min_soc_deadline_datetime": "2026-09-16T09:00:00+02:00"}, None, True),
+            # Present before the absence, or between the return and the deadline: kept.
+            (("12:00", "18:00"), {"min_soc_deadline_datetime": "2026-09-16T14:00:00+02:00"}, 4, False),
+            (("08:00", "18:00"), {"min_soc_deadline_datetime": "2026-09-16T20:00:00+02:00"}, 10, False),
+            # The charge start takes the slots before the absence.
+            (
+                ("12:00", "18:00"),
+                {
+                    "min_soc_deadline_datetime": "2026-09-16T14:00:00+02:00",
+                    "charge_start_datetime": "2026-09-16T12:00:00+02:00",
+                },
+                None,
+                True,
+            ),
+        ],
+    )
+    async def test_a_deadline_the_absence_leaves_no_slot_for_moves_to_the_end(
+        self,
+        window: tuple[str, str],
+        settings: dict[str, Any],
+        deadline: Any,
+        warned: bool,
+        config_eos: ConfigEOS,
+        fake_measurement: Any,
+    ) -> None:
+        devices = self.devices({"start_time": window[0], "end_time": window[1]}, **settings)
+        task = await resolve_task(config_eos, devices, self.SOC, horizon=20)
+        assert task.objective.vehicle_targets[0].deadline_slot == deadline
+        adjusted = [w for w in task.warnings if w.code == "vehicle_deadline_adjusted"]
+        assert [w.devices for w in adjusted] == ([["ev1"]] if warned else [])
+        assert all("absence_time_windows" in w.message for w in adjusted)
+        assert all("applies at the end of the horizon" in w.message for w in adjusted)
+        if warned:  # it is charged after the return instead of not at all
+            assert run_planning(task).breakdown.vehicle_target_penalty_eur == 0.0
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("interval", [900, 3600])
 @pytest.mark.parametrize("plugged_in", [True, False])

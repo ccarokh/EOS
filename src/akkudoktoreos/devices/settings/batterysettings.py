@@ -33,7 +33,8 @@ Configuration fields are inputs, in three groups:
 - Operating policy: ``min_soc_percentage`` / ``max_soc_percentage`` (kept within
   the technical SOC bounds of the profile), ``charge_rates``,
   ``min_charge_power_w``, ``levelized_cost_of_storage_amt_kwh``, the minimum SoC
-  deadline, the grid export rates, the periodic full charge target
+  deadline, the absences of a vehicle (``absence_time_windows``), the grid
+  export rates, the periodic full charge target
   (``full_charge_soc_percentage``, ``full_charge_allow_grid``,
   ``full_charge_completion`` with its counter, hold estimate and hold limit) and
   the reserve for unplanned consumption (``reserve_soc_percentage``,
@@ -92,6 +93,7 @@ from pydantic import (
 from akkudoktoreos.config.configabc import (
     ConfigScope,
     SettingsBaseModel,
+    TimeWindowSequence,
     ValueTimeWindowSequence,
     to_site_datetime,
 )
@@ -1163,6 +1165,28 @@ class BatteriesCommonSettings(DevicesBaseSettings):
                 "from the start of the optimization."
             ),
             "examples": [None, "2026-07-15T20:00:00+02:00"],
+        },
+    )
+
+    absence_time_windows: Optional[TimeWindowSequence] = Field(
+        default=None,
+        json_schema_extra={
+            "x-scope": [str(ConfigScope.OHMRAKEL42)],
+            "description": (
+                "Time windows in local time in which the electric vehicle is away and cannot "
+                "charge (electric vehicles only; ignored for stationary batteries): weekly, on a "
+                "date, overnight or over several days. A slot that overlaps a window is not used "
+                "for charging. 'vehicle_available' of a planning request replaces the windows of "
+                "this vehicle for that run; 'charge_start_datetime' applies in addition. If the "
+                "windows leave no slot to charge before the deadline, the target applies at the "
+                "end of the optimization horizon, with a warning. None or no windows mean the "
+                "vehicle is never away."
+            ),
+            "examples": [
+                None,
+                {"windows": [{"start_time": "10:00", "duration": "2 hours", "day_of_week": 3}]},
+                {"windows": [{"start_time": "18:00", "duration": "3 days", "date": "2026-07-17"}]},
+            ],
         },
     )
 

@@ -37,6 +37,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   floor, also with `adapter_supports_peak_shaving`: the reserve is used for planned and unplanned
   consumption alike. The default `"window"` keeps the reserve as before.
   [#1761](https://github.com/Akkudoktor-EOS/EOS/pull/1761)
+- **Vehicle absences.** Electric vehicles have optional `absence_time_windows` in local time,
+  weekly, on a date, overnight or over several days. No slot that overlaps a window is used for
+  charging, also in the automatic runs. `vehicle_available` of a planning request replaces the
+  windows of the vehicles it names for that run. If the windows leave no slot before the deadline,
+  the target applies at the end of the horizon, with the warning `vehicle_deadline_adjusted`.
 
 ### Forecasts and measurements
 

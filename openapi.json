@@ -4657,6 +4657,41 @@
               "OHMRAKEL42"
             ]
           },
+          "absence_time_windows": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TimeWindowSequence-Input"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Time windows in local time in which the electric vehicle is away and cannot charge (electric vehicles only; ignored for stationary batteries): weekly, on a date, overnight or over several days. A slot that overlaps a window is not used for charging. 'vehicle_available' of a planning request replaces the windows of this vehicle for that run; 'charge_start_datetime' applies in addition. If the windows leave no slot to charge before the deadline, the target applies at the end of the optimization horizon, with a warning. None or no windows mean the vehicle is never away.",
+            "examples": [
+              null,
+              {
+                "windows": [
+                  {
+                    "day_of_week": 3,
+                    "duration": "2 hours",
+                    "start_time": "10:00"
+                  }
+                ]
+              },
+              {
+                "windows": [
+                  {
+                    "date": "2026-07-17",
+                    "duration": "3 days",
+                    "start_time": "18:00"
+                  }
+                ]
+              }
+            ],
+            "x-scope": [
+              "OHMRAKEL42"
+            ]
+          },
           "soc_value_steps": {
             "anyOf": [
               {
@@ -5214,6 +5249,41 @@
             "examples": [
               null,
               "2026-07-15T20:00:00+02:00"
+            ],
+            "x-scope": [
+              "OHMRAKEL42"
+            ]
+          },
+          "absence_time_windows": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TimeWindowSequence-Output"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Time windows in local time in which the electric vehicle is away and cannot charge (electric vehicles only; ignored for stationary batteries): weekly, on a date, overnight or over several days. A slot that overlaps a window is not used for charging. 'vehicle_available' of a planning request replaces the windows of this vehicle for that run; 'charge_start_datetime' applies in addition. If the windows leave no slot to charge before the deadline, the target applies at the end of the optimization horizon, with a warning. None or no windows mean the vehicle is never away.",
+            "examples": [
+              null,
+              {
+                "windows": [
+                  {
+                    "day_of_week": 3,
+                    "duration": "2 hours",
+                    "start_time": "10:00"
+                  }
+                ]
+              },
+              {
+                "windows": [
+                  {
+                    "date": "2026-07-17",
+                    "duration": "3 days",
+                    "start_time": "18:00"
+                  }
+                ]
+              }
             ],
             "x-scope": [
               "OHMRAKEL42"
@@ -9550,7 +9620,7 @@
             },
             "type": "object",
             "title": "Vehicle Available",
-            "description": "Per vehicle id whether it is plugged in, one value per slot from the run on. A vehicle without an entry is plugged in all the time."
+            "description": "Per vehicle id whether it is plugged in, one value per slot from the run on. An entry replaces the 'absence_time_windows' of this vehicle for the run. A vehicle without an entry is plugged in outside these windows."
           },
           "heat_source_blocks": {
             "additionalProperties": {

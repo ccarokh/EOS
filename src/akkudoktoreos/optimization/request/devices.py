@@ -203,8 +203,8 @@ class DeviceResolver(ConfigMixin, MeasurementMixin):
         Args:
             grid: Time grid of the planning.
             soc: State of charge per device id [%] that replaces the measurement.
-            vehicle_available: Plugged in per slot (from slot 0) per vehicle id; a vehicle
-                without an entry is plugged in all the time.
+            vehicle_available: Plugged in per slot (from slot 0) per vehicle id; it replaces the
+                ``absence_time_windows`` of the vehicle, which apply without an entry.
             max_age_seconds: Oldest SoC measurement that still counts [s].
             import_price_per_wh: Import price per slot from slot 0 [EUR/Wh]; lets a reserve that
                 was used inside its window refill at the cheapest price (``reserve_targets``).
@@ -544,12 +544,36 @@ class DeviceResolver(ConfigMixin, MeasurementMixin):
             return None
         return moment
 
+    def _present_by_settings(self, device: BatteriesCommonSettings) -> Optional[list[bool]]:
+        """Return per slot whether a vehicle is present by its settings, None without absences.
+
+        A slot that overlaps one of its ``absence_time_windows`` counts as absent: a plan for it
+        would charge while the vehicle is away. The running slot counts from the planning time
+        on, so an absence that is over does not block it. The windows are local times of the
+        configured location, also where the host runs in another time zone. A plug-in series of
+        the request replaces the windows.
+        """
+        windows = device.absence_time_windows
+        if device.device_id in self.vehicle_available or windows is None or not len(windows):
+            return None
+        grid = self.grid
+        timezone = self.config.general.timezone or "UTC"
+        bounds = [
+            to_datetime(grid.slot_start(slot), in_timezone=timezone)
+            for slot in range(grid.control_slots + 1)
+        ]
+        starts = bounds[:-1]
+        if bounds[0] <= grid.observation < bounds[1]:
+            starts[0] = to_datetime(grid.observation, in_timezone=timezone)
+        return [not windows.overlaps(start, end) for start, end in zip(starts, bounds[1:])]
+
     def _vehicle_available(self, device: BatteriesCommonSettings) -> Optional[tuple[bool, ...]]:
         """Return per slot whether a vehicle can charge, None where it always can.
 
-        It can charge while it is plugged in (``vehicle_available``, default: always) and from
-        its earliest charge start on. A slot that begins before the charge start is not used:
-        a plan for it would charge before the vehicle may.
+        It can charge while it is plugged in (``vehicle_available`` of the request, else outside
+        its ``absence_time_windows``, default: always) and from its earliest charge start on. A
+        slot that begins before the charge start is not used: a plan for it would charge before
+        the vehicle may.
 
         Raises:
             ValueError: If the plug-in series does not have one value per slot.
@@ -561,6 +585,8 @@ class DeviceResolver(ConfigMixin, MeasurementMixin):
                 f"Plug-in times of {device.device_id} need {grid.control_slots} values "
                 f"(one per slot), got {len(window)}."
             )
+        if window is None:
+            window = self._present_by_settings(device)
         charge_start = self._charge_start(device)
         if charge_start is None:
             return None if window is None else tuple(bool(v) for v in window)
@@ -585,7 +611,8 @@ class DeviceResolver(ConfigMixin, MeasurementMixin):
         No plan can meet a deadline at or before the earliest charge start. The target then
         applies at the end of the horizon, with the same warning; otherwise the vehicle would
         not be charged at all. A later deadline is kept, also where no whole slot is left
-        between the charge start and the deadline.
+        between the charge start and the deadline. The same holds if the vehicle is away by its
+        ``absence_time_windows`` in every slot it could otherwise use before the deadline.
         """
         grid = self.grid
         charge_start = self._charge_start(device)
@@ -610,17 +637,17 @@ class DeviceResolver(ConfigMixin, MeasurementMixin):
                     )
                     return None
         candidates: list[int] = []
+        causes: list[str] = []
         if device.min_soc_deadline_datetime is not None:
             moment = device.min_soc_deadline_datetime
             if moment.timestamp() < grid.observation.timestamp():
-                self._deadline_adjusted(device, f"its deadline ({moment}) has passed")
+                causes.append(f"its deadline ({moment}) has passed")
             candidates.append(grid.slot_of(moment))
         if device.min_soc_max_duration_h is not None:
             if device.min_soc_max_duration_h * 3600 < grid.interval_seconds:
-                self._deadline_adjusted(
-                    device,
+                causes.append(
                     f"its deadline ({device.min_soc_max_duration_h} h) is shorter than one slot "
-                    f"({grid.interval_seconds} s)",
+                    f"({grid.interval_seconds} s)"
                 )
             # From now on, not from the start of slot 0: the slots count from there.
             elapsed = grid.observation.timestamp() - grid.start.timestamp()
@@ -629,9 +656,28 @@ class DeviceResolver(ConfigMixin, MeasurementMixin):
         if not candidates:
             return None
         slot = max(min(candidates), 1)
+        if slot < grid.control_slots and self._away_until(device, slot):
+            self._deadline_adjusted(
+                device,
+                "its absence_time_windows leave no slot to charge before its deadline",
+                "applies at the end of the horizon",
+            )
+            return None
+        for cause in causes:
+            self._deadline_adjusted(device, cause)
         if slot >= grid.control_slots:
             return None
         return slot
+
+    def _away_until(self, device: BatteriesCommonSettings, slot: int) -> bool:
+        """Return whether absences take every slot before ``slot`` the vehicle could charge in."""
+        present = self._present_by_settings(device)
+        if present is None:
+            return False
+        charge_start = self._charge_start(device)
+        first = 0 if charge_start is None else self.grid.slot_of(charge_start, round_up=True)
+        usable = present[first:slot]
+        return bool(usable) and not any(usable)
 
     async def resolve(self) -> ElectricDevices:
         """Resolve all electrical devices.

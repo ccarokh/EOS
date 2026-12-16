@@ -2435,6 +2435,44 @@ class TestTimeWindowBoundaries:
         ) == [8, 9, 10]
 
 
+class TestTimeWindowOverlaps:
+    """A period overlaps a window if they share any time; both exclude their end."""
+
+    @pytest.mark.parametrize(
+        ("window", "start", "end", "expected"),
+        [
+            # 12:00-14:00: inside, around, partly, and only touching at either end.
+            ({}, "2026-09-16T12:30", "2026-09-16T13:00", True),
+            ({}, "2026-09-16T11:00", "2026-09-16T15:00", True),
+            ({}, "2026-09-16T13:59", "2026-09-16T15:00", True),
+            ({}, "2026-09-16T11:00", "2026-09-16T12:00", False),
+            ({}, "2026-09-16T14:00", "2026-09-16T15:00", False),
+            # Over midnight, and over several days with the restriction on the start date.
+            ({"start_time": "22:00", "duration": "8 hours"}, "2026-09-17T05:00", "2026-09-17T06:00", True),
+            ({"start_time": "22:00", "duration": "8 hours"}, "2026-09-17T06:00", "2026-09-17T07:00", False),
+            ({"duration": "3 days", "date": "2026-09-16"}, "2026-09-19T11:00", "2026-09-19T12:00", True),
+            ({"duration": "3 days", "date": "2026-09-16"}, "2026-09-19T12:00", "2026-09-19T13:00", False),
+            ({"duration": "3 days", "day_of_week": 2}, "2026-09-18T00:00", "2026-09-18T01:00", True),
+            ({"duration": "3 days", "day_of_week": 2}, "2026-09-16T11:00", "2026-09-16T12:00", False),
+            # A period longer than a day finds the window within it.
+            ({"date": "2026-09-18"}, "2026-09-16T00:00", "2026-09-20T00:00", True),
+            ({"date": "2026-09-21"}, "2026-09-16T00:00", "2026-09-20T00:00", False),
+            # A window without length takes no time.
+            ({"duration": "0 hours"}, "2026-09-16T11:00", "2026-09-16T13:00", False),
+        ],
+    )
+    def test_overlap(self, window, start, end, expected):
+        settings = {"start_time": "12:00", "duration": "2 hours", **window}
+        period = [to_datetime(text, in_timezone="Europe/Berlin") for text in (start, end)]
+
+        assert TimeWindow.model_validate(settings).overlaps(*period) is expected
+        assert TimeWindowSequence.model_validate({"windows": [settings]}).overlaps(*period) is expected
+
+    def test_no_windows_overlap_nothing(self):
+        start = aware_dt(2026, 9, 16)
+        assert not TimeWindowSequence().overlaps(start, start.add(days=7))
+
+
 class TestTimeWindowDST:
     """Window boundaries and grids distinguish the repeated DST hour."""
 
