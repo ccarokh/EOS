@@ -61,7 +61,7 @@ Container, set the address of Home Assistant and a long-lived access token
 Keep the token out of the configuration file by passing it in the environment
 variable `EOS_ADAPTER__HOMEASSISTANT__TOKEN`. EOS can only write the entities the
 token's user may write: a user without administrator rights can read states but
-not write them, which is enough when no `solution_entity_ids` and
+not write them, which is enough when no `solution_entity_ids`, `prediction_entity_ids` and
 `device_instruction_entity_ids` are set.
 
 #### 2. Define source entity IDs
@@ -169,6 +169,23 @@ EOS can publish solution-level details to dedicated Home Assistant entities for:
 EOS updates these entities **after each energy management run**. An entity becomes `unknown` if the
 solution has no value for it, e.g. a PV charge limit that does not apply. If no solution since the
 start of EOS contained the value, EOS also logs one warning: check the name of the entity.
+
+### 2.3 Prediction entity IDs
+
+The optimisation solution also holds the forecasts the optimisation used, its **prediction
+frame**: e.g. `pvforecast_ac_energy_wh`, `loadforecast_energy_wh` and, from a PV forecast
+provider that forecasts each plane, the PV energy of each plane and of each other PV system,
+e.g. `pvforecast_plane_east_ac_energy_wh` or `pvforecast_system_shed_dc_energy_wh`.
+
+List the entities in `prediction_entity_ids`, named `sensor.eos_<prediction key>`, e.g.
+`sensor.eos_pvforecast_system_shed_dc_energy_wh`. `eos_prediction_entity_ids` lists the names
+EOS can write after the first optimisation. As with the solution entities, EOS writes the value
+of the current interval after each energy management run, e.g. the energy in Wh of that interval.
+An entity becomes `unknown` if the interval has no value, e.g. a missing PV forecast of a plane,
+and EOS logs one warning for a name no prediction frame since the start of EOS contained.
+Values of later intervals, e.g. the forecast of today or tomorrow, are not written; read them
+with `GET /v1/prediction/series?key=<prediction key>`, e.g.
+`key=pvforecast_system_shed_ac_power`.
 
 ## 3. Data read by EOS from Home Assistant
 

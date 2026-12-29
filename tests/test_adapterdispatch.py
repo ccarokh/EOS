@@ -9,6 +9,7 @@ import pytest
 
 from akkudoktoreos.adapter.dispatch import (
     active_instruction_states,
+    active_prediction_values,
     active_solution_values,
     clean_value,
 )
@@ -56,6 +57,30 @@ class TestActiveSolutionValues:
         ems = MagicMock()
         ems.optimization_solution.return_value = None
         assert active_solution_values(ems) == {}
+
+
+class TestActivePredictionValues:
+    def test_row_of_the_current_interval_of_the_prediction_frame(self):
+        ems = _ems()
+        index = ems.optimization_solution.return_value.solution.to_dataframe().index
+        prediction = pd.DataFrame(
+            {"pvforecast_system_shed_dc_energy_wh": [10.0, 20.0, np.nan]}, index=index
+        )
+        ems.optimization_solution.return_value.prediction = (
+            PydanticDateTimeDataFrame.from_dataframe(prediction)
+        )
+        values = active_prediction_values(ems)
+        assert values["pvforecast_system_shed_dc_energy_wh"] == 20.0
+        assert "costs_amt" not in values
+
+    def test_outdated_or_no_solution(self):
+        ems = _ems(valid_until=to_datetime().subtract(minutes=1))
+        ems.optimization_solution.return_value.prediction = (
+            ems.optimization_solution.return_value.solution
+        )
+        assert active_prediction_values(ems) == {}
+        ems.optimization_solution.return_value = None
+        assert active_prediction_values(ems) == {}
 
 
 class TestCleanValue:

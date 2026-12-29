@@ -1,4 +1,4 @@
-"""Values the adapters hand over at control dispatch: the active solution row and instructions."""
+"""Values the adapters hand over at control dispatch: active rows and instructions."""
 
 import math
 from datetime import datetime
@@ -39,10 +39,31 @@ def active_solution_values(ems: EnergyManagement) -> dict[str, Any]:
         Solution key to value (see ``clean_value``; None if the solution has no value for the
         interval), or an empty dict if there is no solution or it is outdated.
     """
+    return _active_values(ems, "solution")
+
+
+def active_prediction_values(ems: EnergyManagement) -> dict[str, Any]:
+    """Return the values of the prediction frame of the optimization for the current interval.
+
+    The prediction frame holds the forecasts the optimization used, e.g.
+    ``pvforecast_ac_energy_wh``, and the series per PV plane and PV system.
+
+    Args:
+        ems: Energy management.
+
+    Returns:
+        Prediction key to value (see ``clean_value``; None if the frame has no value for the
+        interval), or an empty dict if there is no solution or it is outdated.
+    """
+    return _active_values(ems, "prediction")
+
+
+def _active_values(ems: EnergyManagement, frame: str) -> dict[str, Any]:
+    """Return the row of the current interval of a frame of the optimization solution."""
     optimization_solution = ems.optimization_solution()
     if not optimization_solution:
         return {}
-    df = optimization_solution.solution.to_dataframe()
+    df = getattr(optimization_solution, frame).to_dataframe()
     if not isinstance(df.index, pd.DatetimeIndex):
         return {}
     now = pd.Timestamp.now(tz=df.index.tz)

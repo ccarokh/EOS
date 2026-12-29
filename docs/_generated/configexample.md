@@ -17,7 +17,8 @@
                "pv_production_emr_entity_ids": null,
                "device_measurement_entity_ids": null,
                "device_instruction_entity_ids": null,
-               "solution_entity_ids": null
+               "solution_entity_ids": null,
+               "prediction_entity_ids": null
            },
            "nodered": {
                "host": "127.0.0.1",

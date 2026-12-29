@@ -740,6 +740,7 @@ send new instructions, e.g. because it is stopped.
             "adapter.homeassistant.config_entity_ids",
             "adapter.homeassistant.device_instruction_entity_ids",
             "adapter.homeassistant.solution_entity_ids",
+            "adapter.homeassistant.prediction_entity_ids",
         ),
         checked=True,
     ),

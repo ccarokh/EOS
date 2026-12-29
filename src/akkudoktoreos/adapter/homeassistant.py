@@ -13,6 +13,7 @@ from urllib3.exceptions import ConnectTimeoutError
 from akkudoktoreos.adapter.adapterabc import AdapterProvider
 from akkudoktoreos.adapter.dispatch import (
     active_instruction_states,
+    active_prediction_values,
     active_solution_values,
 )
 from akkudoktoreos.adapter.mqtt import MQTTAdapter
@@ -280,6 +281,26 @@ class HomeAssistantAdapterCommonSettings(HomeAssistantAccessSettings):
         },
     )
 
+    prediction_entity_ids: Optional[list[str]] = Field(
+        default=None,
+        json_schema_extra={
+            "description": (
+                "Entity IDs for keys of the prediction frame of the optimization to be updated "
+                "by EOS, e.g. the PV forecast of a plane or of another PV system.\n"
+                f"The prediction keys have to be prepended by '{HOMEASSISTANT_ENTITY_ID_PREFIX}' "
+                "to build the entity_id. The state is the value of the current interval, e.g. "
+                "the energy in Wh.\n"
+                f"E.g. prediction key 'pvforecast_ac_energy_wh' becomes the entity_id "
+                f"'{HOMEASSISTANT_ENTITY_ID_PREFIX}pvforecast_ac_energy_wh'."
+            ),
+            "examples": [
+                [
+                    f"{HOMEASSISTANT_ENTITY_ID_PREFIX}pvforecast_ac_energy_wh",
+                ]
+            ],
+        },
+    )
+
     # Computed fields
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -319,6 +340,26 @@ class HomeAssistantAdapterCommonSettings(HomeAssistantAccessSettings):
 
     @computed_field  # type: ignore[prop-decorator]
     @property
+    def eos_prediction_entity_ids(self) -> list[str]:
+        """Entity IDs for the prediction frame of the optimization available at EOS."""
+        if documentation_mode():
+            # Documentation shows no runtime state.
+            return []
+        try:
+            adapter_eos = get_adapter()
+            provider = adapter_eos.provider_by_id("HomeAssistant")
+        except Exception:
+            return []
+        if not isinstance(provider, HomeAssistantAdapter):
+            raise TypeError("HomeAssistant provider must be a HomeAssistantAdapter")
+        try:
+            result = provider.get_eos_prediction_entity_ids()
+        except Exception:
+            return []
+        return result
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
     def eos_device_instruction_entity_ids(self) -> list[str]:
         """Entity IDs for energy management instructions available at EOS."""
         if documentation_mode():
@@ -350,6 +391,19 @@ class HomeAssistantAdapterCommonSettings(HomeAssistantAccessSettings):
                 )
         return value
 
+    @field_validator("prediction_entity_ids", mode="after")
+    @classmethod
+    def validate_prediction_entity_ids(cls, value: Optional[list[str]]) -> Optional[list[str]]:
+        if value is None:
+            return None
+        for entity_id in value:
+            if not entity_id.startswith(HOMEASSISTANT_ENTITY_ID_PREFIX):
+                raise ValueError(
+                    f"Invalid optimization prediction entity id '{entity_id}': prefix "
+                    f"'{HOMEASSISTANT_ENTITY_ID_PREFIX}' expected."
+                )
+        return value
+
     @field_validator("device_instruction_entity_ids", mode="after")
     @classmethod
     def validate_device_instruction_entity_ids(
@@ -369,6 +423,8 @@ class HomeAssistantAdapter(AdapterProvider):
     _legacy_device_measurement_key_warning_emitted: bool = PrivateAttr(default=False)
     # Solution keys a solution contained since the start of EOS, or that were warned about
     _known_solution_keys: set[str] = PrivateAttr(default_factory=set)
+    # Likewise for the keys of the prediction frame
+    _known_prediction_keys: set[str] = PrivateAttr(default_factory=set)
     # (monotonic expiry, entity IDs) of the last request for the entity IDs.
     _entity_ids_cache: Optional[_EntityIdsCache] = PrivateAttr(default=None)
     _entity_ids_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
@@ -531,6 +587,25 @@ class HomeAssistantAdapter(AdapterProvider):
         except Exception:
             solution_entity_ids = []
         return solution_entity_ids
+
+    def get_eos_prediction_entity_ids(self) -> list[str]:
+        """Retrieve the available entity IDs for the prediction frame of the optimization.
+
+        Returns:
+            list[str]: The available entity IDs, or [] before the first optimization.
+        """
+        try:
+            optimization_solution = self.ems.optimization_solution()
+            if not optimization_solution:
+                return []
+            keys = optimization_solution.prediction.to_dataframe().columns
+            return [
+                self._entity_id_from_solution_key(str(key))
+                for key in sorted(set(keys))
+                if key != "date_time"
+            ]
+        except Exception:
+            return []
 
     @staticmethod
     def _resolve_device_measurement_key(measurement_key: str, registered_keys: set[str]) -> str:
@@ -892,6 +967,32 @@ class HomeAssistantAdapter(AdapterProvider):
                         self.set_entity_state,
                         entity_id,
                         # e.g. no PV charge limit any more: do not keep the last one
+                        "unknown" if value is None else value,
+                    )
+                except HomeAssistantUnreachable:
+                    raise
+                except Exception as e:
+                    logger.error(f"{e}")
+        prediction_entity_ids = self.config.adapter.homeassistant.prediction_entity_ids or []
+        prediction_values = active_prediction_values(self.ems) if prediction_entity_ids else {}
+        if prediction_values:  # none or outdated: keep the last values
+            self._known_prediction_keys |= prediction_values.keys()
+            for entity_id in prediction_entity_ids:
+                prediction_key = entity_id[len(HOMEASSISTANT_ENTITY_ID_PREFIX) :]
+                if prediction_key not in self._known_prediction_keys:
+                    self._known_prediction_keys.add(prediction_key)  # warn once
+                    logger.warning(
+                        "The prediction of the optimization has no value '{}' for the entity "
+                        "'{}', which is set to unknown. Check the name in "
+                        "adapter.homeassistant.prediction_entity_ids.",
+                        prediction_key,
+                        entity_id,
+                    )
+                try:
+                    value = prediction_values.get(prediction_key)
+                    await self._request(
+                        self.set_entity_state,
+                        entity_id,
                         "unknown" if value is None else value,
                     )
                 except HomeAssistantUnreachable:

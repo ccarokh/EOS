@@ -36,7 +36,8 @@
                "pv_production_emr_entity_ids": null,
                "device_measurement_entity_ids": null,
                "device_instruction_entity_ids": null,
-               "solution_entity_ids": null
+               "solution_entity_ids": null,
+               "prediction_entity_ids": null
            },
            "nodered": {
                "host": "127.0.0.1",
@@ -80,8 +81,10 @@
                "device_measurement_entity_ids": null,
                "device_instruction_entity_ids": null,
                "solution_entity_ids": null,
+               "prediction_entity_ids": null,
                "homeassistant_entity_ids": [],
                "eos_solution_entity_ids": [],
+               "eos_prediction_entity_ids": [],
                "eos_device_instruction_entity_ids": []
            },
            "nodered": {
@@ -224,11 +227,15 @@ The device ids (resource ids) have to be prepended by 'sensor.eos_' to build the
 E.g. The instruction for device id 'battery1' becomes the entity_id 'sensor.eos_battery1'. |
 | device_measurement_entity_ids | `Optional[dict[str, str]]` | `rw` | `None` | Mapping of EOS device measurement keys to Home Assistant entity IDs. Registered keys such as 'battery1-soc-factor' are accepted; legacy underscore spellings are resolved when they uniquely match a registered key. |
 | eos_device_instruction_entity_ids | `list[str]` | `ro` | `N/A` | Entity IDs for energy management instructions available at EOS. |
+| eos_prediction_entity_ids | `list[str]` | `ro` | `N/A` | Entity IDs for the prediction frame of the optimization available at EOS. |
 | eos_solution_entity_ids | `list[str]` | `ro` | `N/A` | Entity IDs for optimization solution available at EOS. |
 | grid_export_emr_entity_ids | `Optional[list[str]]` | `rw` | `None` | Entity ID(s) of export to grid energy meter readings [kWh] |
 | grid_import_emr_entity_ids | `Optional[list[str]]` | `rw` | `None` | Entity ID(s) of import from grid energy meter readings [kWh] |
 | homeassistant_entity_ids | `list[str]` | `ro` | `N/A` | Entity IDs available at Home Assistant. |
 | load_emr_entity_ids | `Optional[list[str]]` | `rw` | `None` | Entity ID(s) of load energy meter readings [kWh] |
+| prediction_entity_ids | `Optional[list[str]]` | `rw` | `None` | Entity IDs for keys of the prediction frame of the optimization to be updated by EOS, e.g. the PV forecast of a plane or of another PV system.
+The prediction keys have to be prepended by 'sensor.eos_' to build the entity_id. The state is the value of the current interval, e.g. the energy in Wh.
+E.g. prediction key 'pvforecast_ac_energy_wh' becomes the entity_id 'sensor.eos_pvforecast_ac_energy_wh'. |
 | pv_production_emr_entity_ids | `Optional[list[str]]` | `rw` | `None` | Entity ID(s) of PV production energy meter readings [kWh] |
 | solution_entity_ids | `Optional[list[str]]` | `rw` | `None` | Entity IDs for optimization solution keys to be updated by EOS.
 The solution keys have to be prepended by 'sensor.eos_' to build the entity_id.
@@ -272,6 +279,9 @@ E.g. solution key 'battery1_idle_op_mode' becomes the entity_id 'sensor.eos_batt
                ],
                "solution_entity_ids": [
                    "sensor.eos_battery1_idle_mode_mode"
+               ],
+               "prediction_entity_ids": [
+                   "sensor.eos_pvforecast_ac_energy_wh"
                ]
            }
        }
@@ -315,8 +325,12 @@ E.g. solution key 'battery1_idle_op_mode' becomes the entity_id 'sensor.eos_batt
                "solution_entity_ids": [
                    "sensor.eos_battery1_idle_mode_mode"
                ],
+               "prediction_entity_ids": [
+                   "sensor.eos_pvforecast_ac_energy_wh"
+               ],
                "homeassistant_entity_ids": [],
                "eos_solution_entity_ids": [],
+               "eos_prediction_entity_ids": [],
                "eos_device_instruction_entity_ids": []
            }
        }

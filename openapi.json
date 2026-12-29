@@ -12600,6 +12600,26 @@
                 "sensor.eos_battery1_idle_mode_mode"
               ]
             ]
+          },
+          "prediction_entity_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prediction Entity Ids",
+            "description": "Entity IDs for keys of the prediction frame of the optimization to be updated by EOS, e.g. the PV forecast of a plane or of another PV system.\nThe prediction keys have to be prepended by 'sensor.eos_' to build the entity_id. The state is the value of the current interval, e.g. the energy in Wh.\nE.g. prediction key 'pvforecast_ac_energy_wh' becomes the entity_id 'sensor.eos_pvforecast_ac_energy_wh'.",
+            "examples": [
+              [
+                "sensor.eos_pvforecast_ac_energy_wh"
+              ]
+            ]
           }
         },
         "type": "object",
@@ -12807,6 +12827,26 @@
               ]
             ]
           },
+          "prediction_entity_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prediction Entity Ids",
+            "description": "Entity IDs for keys of the prediction frame of the optimization to be updated by EOS, e.g. the PV forecast of a plane or of another PV system.\nThe prediction keys have to be prepended by 'sensor.eos_' to build the entity_id. The state is the value of the current interval, e.g. the energy in Wh.\nE.g. prediction key 'pvforecast_ac_energy_wh' becomes the entity_id 'sensor.eos_pvforecast_ac_energy_wh'.",
+            "examples": [
+              [
+                "sensor.eos_pvforecast_ac_energy_wh"
+              ]
+            ]
+          },
           "homeassistant_entity_ids": {
             "items": {
               "type": "string"
@@ -12825,6 +12865,15 @@
             "description": "Entity IDs for optimization solution available at EOS.",
             "readOnly": true
           },
+          "eos_prediction_entity_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Eos Prediction Entity Ids",
+            "description": "Entity IDs for the prediction frame of the optimization available at EOS.",
+            "readOnly": true
+          },
           "eos_device_instruction_entity_ids": {
             "items": {
               "type": "string"
@@ -12839,6 +12888,7 @@
         "required": [
           "homeassistant_entity_ids",
           "eos_solution_entity_ids",
+          "eos_prediction_entity_ids",
           "eos_device_instruction_entity_ids"
         ],
         "title": "HomeAssistantAdapterCommonSettings",

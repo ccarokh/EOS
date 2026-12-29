@@ -81,7 +81,8 @@ The snapshot omits the following settings.
   `trusted_hosts` and `frame_ancestors`.
 - Under `adapter.homeassistant`, `base_url`, `config_entity_ids`, `load_emr_entity_ids`,
   `grid_export_emr_entity_ids`, `grid_import_emr_entity_ids`, `pv_production_emr_entity_ids`,
-  `device_measurement_entity_ids`, `device_instruction_entity_ids` and `solution_entity_ids`.
+  `device_measurement_entity_ids`, `device_instruction_entity_ids`, `solution_entity_ids` and
+  `prediction_entity_ids`.
   Under `adapter.mqtt`, `host`, `port`, `username`, `base_topic` and `discovery_prefix`.
   Under `adapter.nodered`, `host` and `port`.
 - `elecprice.energycharts.bidding_zone`, `elecprice.smard.region`, `elecprice.tibber.home_id`,

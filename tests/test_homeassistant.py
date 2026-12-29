@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from typing import Callable, Optional, cast
 from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 
+import pandas as pd
 import pytest
 import yaml
 
@@ -14,6 +15,7 @@ from akkudoktoreos.adapter.homeassistant import (
 )
 from akkudoktoreos.adapter.mqtt import MQTTAdapter
 from akkudoktoreos.core.ems import EnergyManagementStage
+from akkudoktoreos.core.pydantic import PydanticDateTimeDataFrame
 
 
 class TestHomeAssistantAddon:
@@ -961,6 +963,125 @@ class TestHomeAssistantApiAccess:
         adapter = _adapter(base_url="http://ha:8123", token="long-lived-token")
         HomeAssistantAdapter.set_entity_state(adapter, "sensor.eos_test", "1")
         assert post.call_args.args[0] == "http://ha:8123/api/states/sensor.eos_test"
+
+
+class TestHomeAssistantAdapterPredictionDispatch:
+    """Entities of the prediction frame: the value of the current interval, like the solution."""
+
+    @pytest.fixture
+    def adapter(self, config_eos):
+        config_eos.set_nested_value("adapter/provider", ["HomeAssistant"])
+        config_eos.adapter.homeassistant.solution_entity_ids = None
+        config_eos.adapter.homeassistant.device_instruction_entity_ids = None
+        config_eos.adapter.homeassistant.prediction_entity_ids = [
+            "sensor.eos_pvforecast_system_shed_dc_energy_wh",
+            "sensor.eos_pvforecast_plane_east_ac_energy_wh",
+        ]
+        ad = HomeAssistantAdapter()
+        ad._known_prediction_keys = set()  # the provider is a singleton
+        ems = MagicMock()
+        ems.stage.return_value = EnergyManagementStage.CONTROL_DISPATCH
+        object.__setattr__(ad, "ems", ems)
+        with (
+            patch("akkudoktoreos.adapter.homeassistant.active_solution_values", return_value={}),
+            patch(
+                "akkudoktoreos.adapter.homeassistant.active_instruction_states", return_value={}
+            ),
+            patch.object(HomeAssistantAdapter, "set_entity_state") as set_state,
+        ):
+            yield ad, set_state
+
+    @pytest.mark.asyncio
+    async def test_writes_the_value_of_the_current_interval(self, adapter):
+        ad, set_state = adapter
+        with patch(
+            "akkudoktoreos.adapter.homeassistant.active_prediction_values",
+            return_value={
+                "pvforecast_system_shed_dc_energy_wh": 120.5,
+                "pvforecast_plane_east_ac_energy_wh": None,
+                "loadforecast_energy_wh": 300.0,
+            },
+        ):
+            await ad.update_data()
+        assert set_state.call_args_list == [
+            call("sensor.eos_pvforecast_system_shed_dc_energy_wh", 120.5),
+            # e.g. no forecast of the plane in this interval: not the last value
+            call("sensor.eos_pvforecast_plane_east_ac_energy_wh", "unknown"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_without_prediction_entities_the_frame_is_not_read(self, adapter, config_eos):
+        ad, set_state = adapter
+        config_eos.adapter.homeassistant.prediction_entity_ids = None
+        with patch("akkudoktoreos.adapter.homeassistant.active_prediction_values") as values:
+            await ad.update_data()
+        values.assert_not_called()
+        set_state.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_no_current_solution_keeps_the_last_values(self, adapter):
+        ad, set_state = adapter
+        with patch(
+            "akkudoktoreos.adapter.homeassistant.active_prediction_values", return_value={}
+        ):
+            await ad.update_data()
+        set_state.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_name_no_prediction_contained_is_warned_about_once(
+        self, adapter, monkeypatch
+    ):
+        ad, set_state = adapter
+        mock_logger = Mock()
+        monkeypatch.setattr(homeassistant_module, "logger", mock_logger)
+        for _ in range(2):
+            with patch(
+                "akkudoktoreos.adapter.homeassistant.active_prediction_values",
+                return_value={"pvforecast_system_shed_dc_energy_wh": 1.0},
+            ):
+                await ad.update_data()
+        mock_logger.warning.assert_called_once()
+        assert "sensor.eos_pvforecast_plane_east_ac_energy_wh" in mock_logger.warning.call_args.args
+
+    @pytest.mark.asyncio
+    async def test_the_solution_entities_stay_as_they_are(self, adapter, config_eos):
+        ad, set_state = adapter
+        config_eos.adapter.homeassistant.solution_entity_ids = ["sensor.eos_costs_amt"]
+        with (
+            patch(
+                "akkudoktoreos.adapter.homeassistant.active_solution_values",
+                return_value={"costs_amt": 0.5},
+            ),
+            patch(
+                "akkudoktoreos.adapter.homeassistant.active_prediction_values",
+                return_value={"pvforecast_system_shed_dc_energy_wh": 1.0},
+            ),
+        ):
+            await ad.update_data()
+        assert set_state.call_args_list[0] == call("sensor.eos_costs_amt", 0.5)
+
+    def test_the_entity_id_needs_the_prefix(self, config_eos):
+        with pytest.raises(ValueError, match="prediction entity id"):
+            config_eos.set_nested_value(
+                "adapter/homeassistant/prediction_entity_ids", ["sensor.pv_shed"]
+            )
+
+    def test_the_names_eos_can_write(self, adapter):
+        ad, _ = adapter
+        index = pd.date_range("2026-06-01", periods=2, freq="h", tz="UTC")
+        prediction = pd.DataFrame(
+            {"pvforecast_ac_energy_wh": [1.0, 2.0], "pvforecast_plane_east_ac_energy_wh": [0.5, 1]},
+            index=index,
+        )
+        ad.ems.optimization_solution.return_value.prediction = (
+            PydanticDateTimeDataFrame.from_dataframe(prediction)
+        )
+        assert ad.get_eos_prediction_entity_ids() == [
+            "sensor.eos_pvforecast_ac_energy_wh",
+            "sensor.eos_pvforecast_plane_east_ac_energy_wh",
+        ]
+        ad.ems.optimization_solution.return_value = None
+        assert ad.get_eos_prediction_entity_ids() == []
 
 
 class TestHomeAssistantAdapterDispatch:

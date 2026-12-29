@@ -87,6 +87,7 @@ _CONFIG_SNAPSHOT_EXCLUDE: dict[str, IncEx] = {
             "device_measurement_entity_ids",
             "device_instruction_entity_ids",
             "solution_entity_ids",
+            "prediction_entity_ids",
         },
         "mqtt": {"host", "port", "username", "base_topic", "discovery_prefix"},
         "nodered": {"host", "port"},

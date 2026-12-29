@@ -196,6 +196,10 @@ UI_HINTS: dict[str, UiHint] = {
         form="select_list",
         options_from="adapter.homeassistant.eos_solution_entity_ids",
     ),
+    "adapter.homeassistant.prediction_entity_ids": UiHint(
+        form="select_list",
+        options_from="adapter.homeassistant.eos_prediction_entity_ids",
+    ),
     # ------------------------------------------------------------------
     # Database
     # ------------------------------------------------------------------
