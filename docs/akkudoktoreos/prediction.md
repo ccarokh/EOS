@@ -771,8 +771,14 @@ data and rely on file/JSON imports only for initial setup.
 
 Prediction keys:
 
-- `pvforecast_ac_power`: Total AC power (W).
-- `pvforecast_dc_power`: Total DC power (W).
+- `pvforecast_ac_power`: Total AC power (W) of the default PV system. The optimization plans
+  with it.
+- `pvforecast_dc_power`: Total DC power (W) of the default PV system.
+- `pvforecast_plane_<plane>_ac_power`, `pvforecast_plane_<plane>_dc_power`: AC and DC power (W)
+  of each plane, from a provider that forecasts each plane (see
+  [Several PV systems](#several-pv-systems)).
+- `pvforecast_system_<system>_ac_power`, `pvforecast_system_<system>_dc_power`: AC and DC power
+  (W) of another PV system.
 
 Configuration options:
 
@@ -830,6 +836,62 @@ Configuration options:
   - `planes[].inverter_paco`: AC power rating of the inverter. [W]
   - `planes[].modules_per_string`: Number of the PV modules of the strings of this plane.
   - `planes[].strings_per_inverter`: Number of the strings of the inverter of this plane.
+  - `planes[].system`: PV system of the plane. Unset: the default system.
+
+### Several PV systems
+
+A site can have more than one PV system, e.g. the house system that feeds the house grid and a
+second system with its own battery that charges through DC solar chargers. The optimization
+plans with one of them, the default system. The planes of the other systems name their system
+in `planes[].system` (lower case letters, digits and underscores):
+
+```json
+{
+  "pvforecast": {
+    "provider": "PVForecastAkkudoktor",
+    "planes": [
+      {"name": "South", "surface_tilt": 30, "surface_azimuth": 180, "peakpower": 8.0},
+      {"name": "East", "surface_tilt": 30, "surface_azimuth": 90, "peakpower": 4.0},
+      {"name": "Shed", "surface_tilt": 20, "surface_azimuth": 200, "peakpower": 1.6,
+       "system": "shed"}
+    ]
+  }
+}
+```
+
+- `pvforecast_ac_power` and `pvforecast_dc_power` hold the default system only, here South and
+  East. A plane without `system` belongs to the default system. A configuration without
+  `system` gives the same values as before.
+- `pvforecast_system_shed_ac_power` and `pvforecast_system_shed_dc_power` hold the other system.
+- Each plane gets `pvforecast_plane_<plane>_ac_power` and `..._dc_power`, here
+  `pvforecast_plane_south_...`, `pvforecast_plane_east_...` and `pvforecast_plane_shed_...`.
+  `<plane>` is the plane name in lower case letters, digits and underscores; without a name,
+  or if two names give the same key, it is `plane<index>` (from 0).
+- The series per plane exist with these providers also without `system`, e.g. for the east and
+  west planes of one system. An existing configuration therefore gets these new keys after an
+  update; the values of `pvforecast_ac_power` and `pvforecast_dc_power` stay the same.
+- The optimization result lists the series per plane and per other system in its prediction
+  frame as energy per interval, e.g. `pvforecast_system_shed_ac_energy_wh`. They are only
+  reported and do not change the plan.
+
+Planes of different systems never share an inverter: `inverter_paco` limits the planes of one
+system only. The calibration of the local backend and the snow model learn from the PV meter of
+the default system (`measurement.pv_production_emr_keys`) and apply to it only; the planes of
+another system keep the model power.
+
+Which provider forecasts what:
+
+| Provider | Series per plane | Other PV systems |
+|---|---|---|
+| `PVForecastAkkudoktor` (local and remote backend) | yes | yes |
+| `PVForecastAdaptiveAkkudoktor` | yes | yes, each plane learns from its own `measurement_key` |
+| `PVForecastPVLib` | yes | yes |
+| `PVForecastForecastSolar` | yes | yes |
+| `PVForecastPVNode`, `PVForecastSolcast`, `PVForecastVrm`, `PVForecastHomeAssistant`, `PVForecastImport` | no | no: a configuration with `system` is rejected |
+
+The providers in the last row forecast the whole plant. They cannot keep the planes of another
+system apart, so EOS rejects such a configuration with the reason instead of adding them to the
+default system.
 
 ---
 
@@ -1015,6 +1077,12 @@ To use the remote service anyway, set:
   }
 }
 ```
+
+The remote service answers with one series per plane. An answer can hold a different number of
+planes than configured, e.g. one from a request with other planes. EOS then adds all series up
+for `pvforecast_ac_power` and `pvforecast_dc_power`, as before, and writes no series per plane.
+With planes of another PV system (`planes[].system`) such an answer cannot be assigned to the
+systems: the update fails with this reason instead of adding another system to the default one.
 
 The local backend needs no extra settings. Its common options are:
 

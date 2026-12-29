@@ -163,6 +163,7 @@
            "planes": [
                {
                    "name": null,
+                   "system": null,
                    "measurement_key": null,
                    "nowcast_reference": false,
                    "curtailment_sensitive": false,
@@ -195,6 +196,7 @@
                },
                {
                    "name": null,
+                   "system": null,
                    "measurement_key": null,
                    "nowcast_reference": false,
                    "curtailment_sensitive": false,
@@ -367,6 +369,7 @@
            "planes": [
                {
                    "name": null,
+                   "system": null,
                    "measurement_key": null,
                    "nowcast_reference": false,
                    "curtailment_sensitive": false,
@@ -399,6 +402,7 @@
                },
                {
                    "name": null,
+                   "system": null,
                    "measurement_key": null,
                    "nowcast_reference": false,
                    "curtailment_sensitive": false,
@@ -660,6 +664,7 @@
 | strings_per_inverter | `Optional[int]` | `rw` | `None` | Number of the strings of the inverter of this plane. |
 | surface_azimuth | `Optional[float]` | `rw` | `180.0` | Orientation (azimuth angle) of the (fixed) plane. Clockwise from north (north=0, east=90, south=180, west=270). |
 | surface_tilt | `Optional[float]` | `rw` | `30.0` | Tilt angle from horizontal plane. Ignored for two-axis tracking. |
+| system | `Optional[str]` | `rw` | `None` | PV system of the plane, e.g. a second system with its own battery that charges through DC solar chargers. Unset: the default system, the one the optimization plans with (`pvforecast_ac_power`). The planes of another system get their own forecast `pvforecast_system_<system>_ac_power` and do not count for the default system. Lower case letters, digits and underscores. |
 | trackingtype | `Optional[int]` | `rw` | `None` | Type of suntracking. 0=fixed, 1=single horizontal axis aligned north-south, 2=two-axis tracking, 3=vertical axis tracking, 4=single horizontal axis aligned east-west, 5=single inclined axis aligned north-south. |
 | userhorizon | `Optional[List[float]]` | `rw` | `None` | Elevation of horizon in degrees, at equally spaced azimuth clockwise from north. |
 :::
@@ -676,6 +681,7 @@
            "planes": [
                {
                    "name": null,
+                   "system": null,
                    "measurement_key": null,
                    "nowcast_reference": false,
                    "curtailment_sensitive": false,

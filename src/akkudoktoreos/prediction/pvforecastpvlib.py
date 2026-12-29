@@ -278,6 +278,8 @@ class PVForecastPVLib(PredictionMixin, PVForecastProvider):
     # End of the weather data that was last reported as too early.
     _weather_end_reported: Optional[DateTime] = PrivateAttr(default=None)
 
+    supports_systems: ClassVar[bool] = True
+
     @classmethod
     def provider_id(cls) -> str:
         """Return the unique identifier for the PVForecastPVLib provider."""
@@ -486,26 +488,40 @@ class PVForecastPVLib(PredictionMixin, PVForecastProvider):
         # Planes sharing the same inverter_paco feed one physical inverter:
         # their combined AC output must not exceed that rating. Planes with
         # distinct ratings have their own inverter; planes without a rating
-        # are not clipped. `loss` is the PVGIS-style lump of soiling,
-        # mismatch, wiring and ageing (percent), with the same semantics as
-        # PVForecastAkkudoktorLocal.
-        ac_by_inverter: dict[float | None, pd.Series] = {}
+        # are not clipped. Planes of different PV systems never share an
+        # inverter. `loss` is the PVGIS-style lump of soiling, mismatch,
+        # wiring and ageing (percent), with the same semantics as
+        # PVForecastAkkudoktorLocal. The totals are those of the default PV
+        # system; the columns `plane_dc_<index>` and `plane_ac_<index>` hold
+        # the power of each plane, of a shared inverter in proportion to the
+        # plane's unclipped AC power.
+        layout = self._layout
+        ac_by_inverter: dict[tuple[str | None, float | None], pd.Series] = {}
+        members: dict[tuple[str | None, float | None], list[tuple[int, pd.Series]]] = {}
         for plane_idx in range(len(self.config.pvforecast.planes)):
             plane = self.config.pvforecast.planes[plane_idx]
             result = run_single_config(plane_idx)
             loss = plane.loss if plane.loss is not None else 0.0
             loss_factor = max(0.0, 1.0 - float(loss) / 100.0)
-            df_pvforecast["pv_dc_power"] += result.dc["p_mp"].fillna(0.0) * loss_factor
+            dc = result.dc["p_mp"].fillna(0.0) * loss_factor
+            if layout.systems[plane_idx] is None:
+                df_pvforecast["pv_dc_power"] += dc
+            df_pvforecast[f"plane_dc_{plane_idx}"] = dc.clip(lower=0.0)
             ac = result.ac.fillna(0.0) * loss_factor
             paco = float(plane.inverter_paco) if plane.inverter_paco is not None else None
-            if paco in ac_by_inverter:
-                ac_by_inverter[paco] = ac_by_inverter[paco] + ac
+            inverter = (layout.systems[plane_idx], paco)
+            if inverter in ac_by_inverter:
+                ac_by_inverter[inverter] = ac_by_inverter[inverter] + ac
             else:
-                ac_by_inverter[paco] = ac
-        for paco, ac_sum in ac_by_inverter.items():
-            if paco is not None:
-                ac_sum = ac_sum.clip(upper=paco)
-            df_pvforecast["ac_power"] += ac_sum
+                ac_by_inverter[inverter] = ac
+            members.setdefault(inverter, []).append((plane_idx, ac))
+        for (system, paco), ac_sum in ac_by_inverter.items():
+            clipped = ac_sum.clip(upper=paco) if paco is not None else ac_sum
+            if system is None:
+                df_pvforecast["ac_power"] += clipped
+            share = (clipped / ac_sum).where(ac_sum > 0.0, 1.0)
+            for plane_idx, ac in members[(system, paco)]:
+                df_pvforecast[f"plane_ac_{plane_idx}"] = (ac * share).clip(lower=0.0)
 
         # replace any negative PV values with zero
         df_pvforecast["pv_dc_power"] = df_pvforecast["pv_dc_power"].clip(lower=0.0)
@@ -648,8 +664,8 @@ class PVForecastPVLib(PredictionMixin, PVForecastProvider):
         # without PV power, so that the planning sees that it is missing.
         if not df_weather.empty:
             weather_end = await self._weather_end(start_datetime)
-            await self.key_delete_by_datetime("pvforecast_dc_power", start_datetime=weather_end)
-            await self.key_delete_by_datetime("pvforecast_ac_power", start_datetime=weather_end)
+            for key in ("pvforecast_dc_power", "pvforecast_ac_power", *self._layout.keys()):
+                await self.key_delete_by_datetime(key, start_datetime=weather_end)
             if compare_datetimes(weather_end, end_datetime).lt:
                 message = (
                     f"PVForecastPVLib: the weather data of '{self.config.weather.provider}' end at "
@@ -674,6 +690,20 @@ class PVForecastPVLib(PredictionMixin, PVForecastProvider):
         # which takes seconds; on the event loop it would stop the REST API meanwhile.
         df_pvforecast = await asyncio.to_thread(self._calculate_pvlib_power, df_weather)
 
-        for row in df_pvforecast.itertuples():
-            await self._update_value(row.Index, "pvforecast_dc_power", float(row.pv_dc_power))  # type: ignore
-            await self._update_value(row.Index, "pvforecast_ac_power", float(row.ac_power))  # type: ignore
+        planes = range(len(self.config.pvforecast.planes or []))
+        per_plane = all(
+            f"plane_{kind}_{index}" in df_pvforecast.columns
+            for index in planes
+            for kind in ("ac", "dc")
+        )
+        for timestamp, row in df_pvforecast.iterrows():
+            values: dict[str, float] = {}
+            if per_plane:
+                values = self._plane_values(
+                    [float(row[f"plane_ac_{index}"]) for index in planes],
+                    [float(row[f"plane_dc_{index}"]) for index in planes],
+                )
+            # The totals as computed above, with the inverter limits
+            values["pvforecast_dc_power"] = float(row["pv_dc_power"])
+            values["pvforecast_ac_power"] = float(row["ac_power"])
+            await self._update_value(timestamp, values)  # type: ignore

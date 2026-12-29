@@ -144,6 +144,15 @@ Use `total_curtailment_sensitive` and optionally `total_curtailment_key` when
 the whole plant may be limited. Per-plane learning diagnostics are unavailable
 in this mode; inverter limits are still applied to the physical planes.
 
+With several PV systems (`planes[].system`, see the PV forecast documentation),
+the total channel measures the default system only. Each plane of another
+system learns from its own `measurement_key`; EOS rejects a configuration where
+such a plane has none. One total channel per other system is not supported yet.
+`max_ac_power_w` limits the default system; another system is limited by the
+`inverter_paco` (or peak power) of its own planes. A configuration without
+`system` keeps its model signature, so its learning history stays valid. Setting
+`system` on a plane starts a new signature.
+
 The automatic selector uses a configurable `validation_days` window (default
 7), at least `min_validation_days` completed days (3) and
 `min_validation_samples` distinct target intervals per lead (32). Each target

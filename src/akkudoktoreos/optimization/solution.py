@@ -389,6 +389,7 @@ def output_names(task: PlanningTask) -> dict[str, list[tuple[str, str]]]:
     controls: list[tuple[str, str]] = []
     solution = [("", name) for name in ("date_time", *HOUSE_COLUMNS)]
     prediction = [("", name) for name in ("date_time", *FORECAST_COLUMNS)]
+    prediction += [("", name) for name, _ in task.pv_series_wh]
     for device in task.battery_ids:
         parts = ("grid_charge", "discharge_limit", "pv_charge", "export")
         controls += [(device, f"{device}_{part}") for part in parts]
@@ -586,6 +587,12 @@ def solution_frames(
         "elec_price_amt_kwh": (forecasts.price_per_wh[:control] * 1000).tolist(),
         "feed_in_tariff_amt_kwh": (forecasts.tariff_per_wh[:control] * 1000).tolist(),
     }
+    for name, values in task.pv_series_wh:
+        prediction[name] = pd.Series(
+            [float(value) if np.isfinite(value) else None for value in values],
+            index=index,
+            dtype=object,
+        )
     if task.thermal:
         prediction["weather_air_temp_celcius"] = task.thermal[0].params.outdoor_c.tolist()
     thermal = result.thermal

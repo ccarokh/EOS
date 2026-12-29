@@ -4,9 +4,14 @@ Notes:
     - Ensure appropriate API keys or configurations are set up if required by external data sources.
 """
 
+import re
+import unicodedata
 from abc import abstractmethod
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
 from itertools import pairwise
-from typing import Generic, List, Optional, TypeVar
+from typing import Any, ClassVar, Generic, List, Optional, TypeVar
 
 import pandas as pd
 from loguru import logger
@@ -16,15 +21,107 @@ from akkudoktoreos.prediction.predictionabc import PredictionProvider, Predictio
 from akkudoktoreos.utils.datetimeutil import DateTime, to_datetime, to_duration
 
 
+PLANE_KEY = "pvforecast_plane_{plane}_{kind}_power"
+SYSTEM_KEY = "pvforecast_system_{system}_{kind}_power"
+
+
+def plane_key_ids(planes: Sequence[Any]) -> list[str]:
+    """Return the key part of each plane: its name, else ``plane<index>``.
+
+    The name is reduced to lower case ASCII letters, digits and underscores. A plane without
+    a usable name, or whose name gives the same key part as another one, is named by its
+    index (from 0, in the order of ``pvforecast.planes``).
+
+    Args:
+        planes: The planes of ``pvforecast.planes``.
+
+    Returns:
+        One unique key part per plane.
+    """
+    ids = []
+    for plane in planes:
+        name = unicodedata.normalize("NFKD", getattr(plane, "name", None) or "")
+        ascii_name = name.encode("ascii", "ignore").decode().lower()
+        ids.append(re.sub(r"[^a-z0-9]+", "_", ascii_name).strip("_"))
+    while True:
+        counts = Counter(ids)
+        unique = [
+            key if key and counts[key] == 1 else f"plane{index}" for index, key in enumerate(ids)
+        ]
+        if unique == ids:
+            return ids
+        ids = unique
+
+
+@dataclass(frozen=True)
+class PlaneLayout:
+    """The planes of the PV forecast and the PV system each one belongs to."""
+
+    ids: tuple[str, ...]
+    systems: tuple[Optional[str], ...]
+
+    @property
+    def default(self) -> tuple[int, ...]:
+        """Indexes of the planes of the default system, the one the optimization plans with."""
+        return tuple(index for index, system in enumerate(self.systems) if system is None)
+
+    @property
+    def others(self) -> dict[str, tuple[int, ...]]:
+        """Indexes of the planes of each other PV system, in the order of the planes."""
+        result: dict[str, list[int]] = {}
+        for index, system in enumerate(self.systems):
+            if system is not None:
+                result.setdefault(system, []).append(index)
+        return {system: tuple(indexes) for system, indexes in result.items()}
+
+    def keys(self) -> list[str]:
+        """Record keys of the forecast per plane and per other PV system."""
+        keys = [
+            PLANE_KEY.format(plane=plane, kind=kind) for plane in self.ids for kind in ("ac", "dc")
+        ]
+        keys += [
+            SYSTEM_KEY.format(system=system, kind=kind)
+            for system in self.others
+            for kind in ("ac", "dc")
+        ]
+        return keys
+
+
+def plane_layout(planes: Optional[Sequence[Any]]) -> PlaneLayout:
+    """Return the layout of the configured planes."""
+    planes = planes or []
+    return PlaneLayout(
+        ids=tuple(plane_key_ids(planes)),
+        systems=tuple(getattr(plane, "system", None) for plane in planes),
+    )
+
+
 class PVForecastDataRecord(PredictionRecord):
-    """Represents a pvforecast data record containing various pvforecast attributes at a specific datetime."""
+    """Represents a pvforecast data record containing various pvforecast attributes at a specific datetime.
+
+    Besides the totals, a provider that forecasts each plane (`supports_systems`) gives the
+    power per plane (`pvforecast_plane_<plane>_ac_power`, `..._dc_power`) and per other PV
+    system (`pvforecast_system_<system>_ac_power`, `..._dc_power`).
+    """
 
     pvforecast_dc_power: Optional[float] = Field(
-        default=None, json_schema_extra={"description": "Total DC power (W)."}
+        default=None,
+        json_schema_extra={
+            "description": "DC power of the default PV system, all planes without `system` (W)."
+        },
     )
     pvforecast_ac_power: Optional[float] = Field(
-        default=None, json_schema_extra={"description": "Total AC power (W)."}
+        default=None,
+        json_schema_extra={
+            "description": "AC power of the default PV system, all planes without `system`; "
+            "the PV power the optimization plans with (W)."
+        },
     )
+
+    @classmethod
+    def configured_data_keys(cls) -> list[str]:
+        """Keys of the forecast per plane and per other PV system."""
+        return plane_layout(cls.config.pvforecast.planes).keys()
 
 
 PVForecastDataRecordT = TypeVar("PVForecastDataRecordT", bound=PVForecastDataRecord)
@@ -56,6 +153,10 @@ class PVForecastProvider(PredictionProvider[PVForecastDataRecordT], Generic[PVFo
         json_schema_extra={"description": "List of PVForecastDataRecord records"},
     )
 
+    # Whether the provider forecasts each plane: only then can it keep the planes of another
+    # PV system apart from the default system.
+    supports_systems: ClassVar[bool] = False
+
     @classmethod
     @abstractmethod
     def provider_id(cls) -> str:
@@ -66,6 +167,58 @@ class PVForecastProvider(PredictionProvider[PVForecastDataRecordT], Generic[PVFo
             f"PVForecastProvider ID {self.provider_id()} vs. config {self.config.pvforecast.provider}"
         )
         return self.provider_id() == self.config.pvforecast.provider
+
+    @property
+    def _layout(self) -> PlaneLayout:
+        """The configured planes and their PV systems."""
+        return plane_layout(self.config.pvforecast.planes)
+
+    def _plane_values(
+        self, ac_power: Sequence[float], dc_power: Sequence[float]
+    ) -> dict[str, float]:
+        """Return the record values of one interval from the power of each plane.
+
+        The totals are the sums over the planes of the default system, added in the order of
+        the planes like a sum over all planes when there is no other system.
+
+        Args:
+            ac_power: AC power of each plane (W), in the order of ``pvforecast.planes``.
+            dc_power: DC power of each plane (W), likewise.
+
+        Returns:
+            The totals, the power per plane and per other PV system.
+
+        Raises:
+            ValueError: If the number of values does not match the planes and there is more
+                than one PV system, so the values cannot be assigned to a system.
+        """
+        layout = self._layout
+        if len(ac_power) != len(layout.ids) or len(dc_power) != len(layout.ids):
+            if layout.others:
+                raise ValueError(
+                    f"Got {len(ac_power)} plane values for {len(layout.ids)} configured planes:"
+                    " they cannot be assigned to the PV systems."
+                )
+            # As before the planes had series of their own: the totals sum all values.
+            return {
+                "pvforecast_dc_power": sum(dc_power),
+                "pvforecast_ac_power": sum(ac_power),
+            }
+        values = {
+            "pvforecast_dc_power": sum(dc_power[index] for index in layout.default),
+            "pvforecast_ac_power": sum(ac_power[index] for index in layout.default),
+        }
+        for index, plane in enumerate(layout.ids):
+            values[PLANE_KEY.format(plane=plane, kind="ac")] = ac_power[index]
+            values[PLANE_KEY.format(plane=plane, kind="dc")] = dc_power[index]
+        for system, indexes in layout.others.items():
+            values[SYSTEM_KEY.format(system=system, kind="ac")] = sum(
+                ac_power[index] for index in indexes
+            )
+            values[SYSTEM_KEY.format(system=system, kind="dc")] = sum(
+                dc_power[index] for index in indexes
+            )
+        return values
 
     @property
     def _measured_key(self) -> Optional[str]:

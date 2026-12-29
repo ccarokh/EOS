@@ -1302,7 +1302,11 @@ class TestProvider:
                         force_update=True,
                     )
 
-        assert mock_update.call_count == 4
+        # One record per row with both totals
+        assert mock_update.call_count == 2
+        written = [call.args[1] for call in mock_update.call_args_list]
+        assert [values["pvforecast_dc_power"] for values in written] == [1000.0, 1100.0]
+        assert [values["pvforecast_ac_power"] for values in written] == [950.0, 1050.0]
 
     @pytest.mark.asyncio
     async def test_empty_forecast(

@@ -35,11 +35,45 @@ def pvforecast_provider_ids() -> list[str]:
     return prediction_provider_ids(PVForecastProvider)
 
 
+def pvforecast_provider_supports_systems(provider_id: str) -> bool:
+    """Whether the PV forecast provider forecasts each plane, and thus each PV system."""
+    from akkudoktoreos.prediction.prediction import prediction_provider_classes
+
+    return any(
+        getattr(provider_class, "provider_id")() == provider_id
+        and getattr(provider_class, "supports_systems", False)
+        for provider_class in prediction_provider_classes(PVForecastProvider)
+    )
+
+
+def pvforecast_system_provider_ids() -> list[str]:
+    """PV forecast providers that forecast each plane, and thus each PV system."""
+    return [
+        provider_id
+        for provider_id in pvforecast_provider_ids()
+        if pvforecast_provider_supports_systems(provider_id)
+    ]
+
+
 class PVForecastPlaneSetting(SettingsBaseModel):
     """PV Forecast Plane Configuration."""
 
     name: Optional[str] = Field(
         default=None, description="Readable PV string name.", examples=[None]
+    )
+    system: Optional[str] = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        pattern=r"^[a-z0-9_]+$",
+        examples=[None, "island"],
+        description=(
+            "PV system of the plane, e.g. a second system with its own battery that charges "
+            "through DC solar chargers. Unset: the default system, the one the optimization "
+            "plans with (`pvforecast_ac_power`). The planes of another system get their own "
+            "forecast `pvforecast_system_<system>_ac_power` and do not count for the default "
+            "system. Lower case letters, digits and underscores."
+        ),
     )
     measurement_key: Optional[str] = Field(
         default=None,
@@ -373,6 +407,33 @@ class PVForecastCommonSettings(SettingsBaseModel):
         raise ValueError(
             f"Provider '{value}' is not a valid PV forecast provider: {pvforecast_provider_ids()}."
         )
+
+    @model_validator(mode="after")
+    def validate_systems(self) -> Self:
+        """Planes of another PV system need a provider that forecasts each plane."""
+        systems = sorted({plane.system for plane in self.planes or [] if plane.system})
+        if not systems:
+            return self
+        if self.provider is not None and not pvforecast_provider_supports_systems(self.provider):
+            raise ValueError(
+                f"The PV forecast provider '{self.provider}' forecasts only the whole plant, "
+                f"not each plane, so it cannot keep the planes of the PV system(s) {systems} "
+                "apart from the default system. Use one of "
+                f"{pvforecast_system_provider_ids()} or remove `system` from the planes."
+            )
+        if self.provider == "PVForecastAdaptiveAkkudoktor" and self.adaptive.total_measurement_key:
+            missing = [
+                index
+                for index, plane in enumerate(self.planes or [])
+                if plane.system and not plane.measurement_key
+            ]
+            if missing:
+                raise ValueError(
+                    "`pvforecast.adaptive.total_measurement_key` measures the default system "
+                    f"only. The planes {missing} of another PV system need their own "
+                    "`measurement_key`."
+                )
+        return self
 
     ## Computed fields
     @computed_field  # type: ignore[prop-decorator]

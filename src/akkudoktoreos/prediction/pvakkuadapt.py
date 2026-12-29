@@ -4,6 +4,7 @@ import asyncio
 import bisect
 import hashlib
 import threading
+import math
 from pathlib import Path
 from typing import Any, Callable, Literal, Optional, Self, cast
 
@@ -206,6 +207,7 @@ class PVForecastAdaptiveAkkudoktor(
                     mode="json",
                     exclude={
                         "name",
+                        "system",
                         "parameters_estimated",
                         "correction_group",
                         "curtailment_key",
@@ -225,6 +227,11 @@ class PVForecastAdaptiveAkkudoktor(
             },
             profiles=self.store().metadata("profiles") or {},
         )
+        systems = [plane.system for plane in self.config.pvforecast.planes or []]
+        if any(systems):
+            # Only with several PV systems, so that the signature of a plant without them
+            # stays the same.
+            payload["systems"] = systems
         if self._settings.total_measurement_key:
             payload["total_measurement"] = dict(
                 key=self._settings.total_measurement_key,
@@ -274,6 +281,25 @@ class PVForecastAdaptiveAkkudoktor(
             for i, plane in enumerate(self.config.pvforecast.planes or [])
         ]
 
+    def _default_plane_keys(self) -> list[str]:
+        """Keys of the planes of the default PV system; the total measurement covers these."""
+        keys = self._plane_keys()
+        return [keys[index] for index in self._layout.default]
+
+    def _physical_keys(self, learning_keys: list[str]) -> list[str]:
+        """Plane keys the learning keys stand for: the total those of the default system."""
+        total = self._settings.total_measurement_key
+        result: list[str] = []
+        for key in learning_keys:
+            result.extend(self._default_plane_keys() if total and key == total else [key])
+        return result
+
+    def _total_raw(self, plane_raw: dict[str, float]) -> float:
+        """Raw power of the default PV system from the raw power of each plane."""
+        if not self._layout.others:
+            return float(sum(plane_raw.values()))
+        return float(sum(plane_raw.get(key, np.nan) for key in self._default_plane_keys()))
+
     def _sample_keys(self) -> set[str]:
         keys = {p.measurement_key for p in self.config.pvforecast.planes or []}
         keys.update(p.curtailment_key for p in self.config.pvforecast.planes or [])
@@ -283,7 +309,11 @@ class PVForecastAdaptiveAkkudoktor(
         return {key for key in keys if key is not None}
 
     def _learning_planes(self) -> list[Any]:
-        """A total-power channel is one learning entity over all physical planes."""
+        """Return the learning entities: the planes, or a total channel instead of them.
+
+        A total-power channel is one learning entity over the planes of the default PV system;
+        the planes of another system learn each against its own measurement.
+        """
         if not self._settings.total_measurement_key:
             return list(self.config.pvforecast.planes or [])
         from types import SimpleNamespace
@@ -301,7 +331,8 @@ class PVForecastAdaptiveAkkudoktor(
                     self._settings.total_curtailment_key or self._settings.total_learning_guard_key
                 ),
                 correction_group="plant",
-            )
+            ),
+            *(plane for plane in self.config.pvforecast.planes or [] if plane.system),
         ]
 
     def _references(self) -> list[str]:
@@ -314,11 +345,12 @@ class PVForecastAdaptiveAkkudoktor(
         )
 
     def _groups(self) -> dict[str, list[str]]:
-        if self._settings.total_measurement_key:
-            return {"plant": [self._settings.total_measurement_key]}
+        total = self._settings.total_measurement_key
+        result: dict[str, list[str]] = {"plant": [total]} if total else {}
         references = self._references()
-        result: dict[str, list[str]] = {}
         for plane in self._learning_planes():
+            if total and plane.measurement_key == total:
+                continue
             group = (
                 "group:" + plane.correction_group
                 if plane.correction_group
@@ -460,8 +492,9 @@ class PVForecastAdaptiveAkkudoktor(
             frame["weather_weight"] = weather.regional_weight.to_numpy()
             frame["solar_elevation"] = solar.apparent_elevation.to_numpy()
             if self._settings.total_measurement_key:
-                frame[self._settings.total_measurement_key] = frame[self._plane_keys()].sum(
-                    axis=1, min_count=len(self._plane_keys())
+                default_keys = self._default_plane_keys()
+                frame[self._settings.total_measurement_key] = frame[default_keys].sum(
+                    axis=1, min_count=len(default_keys)
                 )
             frames.append(frame)
         return frames
@@ -672,8 +705,8 @@ class PVForecastAdaptiveAkkudoktor(
             raw = pd.Series(
                 {
                     time: (
-                        sum(values["plane_raw"].values())
-                        if settings.total_measurement_key
+                        self._total_raw(values["plane_raw"])
+                        if settings.total_measurement_key and key == settings.total_measurement_key
                         else values["plane_raw"].get(key, np.nan)
                     )
                     for time, values in baselines
@@ -764,9 +797,10 @@ class PVForecastAdaptiveAkkudoktor(
         result = frame.copy()
         keys = self._plane_keys()
         if self._settings.total_measurement_key:
+            default_keys = self._default_plane_keys()
             frame = frame.copy()
-            frame[self._settings.total_measurement_key] = frame[keys].sum(
-                axis=1, min_count=len(keys)
+            frame[self._settings.total_measurement_key] = frame[default_keys].sum(
+                axis=1, min_count=len(default_keys)
             )
         for plane in self._learning_planes():
             key = plane.measurement_key
@@ -775,7 +809,7 @@ class PVForecastAdaptiveAkkudoktor(
             model.shape = np.asarray(gains[key]["shape"])
             corrected = model.predict(frame[key])
             factor = (corrected / frame[key]).where(frame[key] > 0, model.gain)
-            for physical_key in keys if self._settings.total_measurement_key else [key]:
+            for physical_key in self._physical_keys([key]):
                 result[physical_key] = frame[physical_key] * factor
                 if physical_key + "_dc" in frame:
                     result[physical_key + "_dc"] = frame[physical_key + "_dc"] * factor
@@ -984,7 +1018,11 @@ class PVForecastAdaptiveAkkudoktor(
             mixture = sum(
                 members[name].loc[target, keys] * weight for name, weight in weights.items()
             )
-            ref_keys = keys if settings.total_measurement_key else references
+            ref_keys = (
+                self._physical_keys(references)
+                if references or not settings.total_measurement_key
+                else self._default_plane_keys()
+            )
             sky = (
                 float(cast("pd.Series[Any]", clear.loc[target, ref_keys]).sum()) if ref_keys else 0
             )
@@ -1123,9 +1161,10 @@ class PVForecastAdaptiveAkkudoktor(
         keys = self._plane_keys()
         if (
             not planes
-            or (
-                not self._settings.total_measurement_key
-                and any(p.measurement_key is None for p in planes)
+            or any(
+                p.measurement_key is None
+                for p in planes
+                if not self._settings.total_measurement_key or p.system
             )
             or len(keys) != len(set(keys))
         ):
@@ -1247,18 +1286,20 @@ class PVForecastAdaptiveAkkudoktor(
             corrected_sky = model.predict(sky[key])
             factor = (corrected / raw[key]).where(raw[key] > 0, model.gain)
             sky_factor = (corrected_sky / sky[key]).where(sky[key] > 0, model.gain)
-            physical = keys if self._settings.total_measurement_key else [key]
-            for physical_key in physical:
+            for physical_key in self._physical_keys([key]):
                 calibrated[physical_key] = raw[physical_key] * factor
                 clear[physical_key] = sky[physical_key] * sky_factor
                 calibrated_dc[physical_key] = raw[physical_key + "_dc"] * factor
         for key, plane in zip(keys, planes):
             calibrated[key] = calibrated[key].clip(lower=0, upper=plane.inverter_paco)
             clear[key] = clear[key].clip(lower=0, upper=plane.inverter_paco)
+        default_keys = self._default_plane_keys()
         if self._settings.total_measurement_key:
             total_key = self._settings.total_measurement_key
-            calibrated[total_key] = calibrated[keys].sum(axis=1, min_count=len(keys))
-            clear[total_key] = clear[keys].sum(axis=1, min_count=len(keys))
+            calibrated[total_key] = calibrated[default_keys].sum(
+                axis=1, min_count=len(default_keys)
+            )
+            clear[total_key] = clear[default_keys].sum(axis=1, min_count=len(default_keys))
         references = self._references()
 
         def reference_sum(frame: pd.DataFrame) -> pd.Series:
@@ -1269,8 +1310,8 @@ class PVForecastAdaptiveAkkudoktor(
             )
 
         ref, ref_raw, ref_sky = reference_sum(calibrated), reference_sum(raw), reference_sum(clear)
-        raw_power = raw[keys].sum(axis=1, min_count=len(keys))
-        base = calibrated[keys].sum(axis=1, min_count=len(keys))
+        raw_power = raw[default_keys].sum(axis=1, min_count=len(default_keys))
+        base = calibrated[default_keys].sum(axis=1, min_count=len(default_keys))
         history = pd.DataFrame(
             dict(
                 calibrated_power=ref,
@@ -1296,7 +1337,7 @@ class PVForecastAdaptiveAkkudoktor(
         chosen = candidates["calibrated"].copy()
         chosen_dc = dc_candidates["calibrated"].copy()
         for group, learning_keys in self._groups().items():
-            group_keys = keys if self._settings.total_measurement_key else learning_keys
+            group_keys = self._physical_keys(learning_keys)
             group_base = calibrated.loc[future_index, group_keys].sum(
                 axis=1, min_count=len(group_keys)
             )
@@ -1351,15 +1392,31 @@ class PVForecastAdaptiveAkkudoktor(
                     mode,
                 )
         capacity = self._settings.max_ac_power_w or self._installed_ac_capacity_w()
+        # The AC limit holds per PV system: max_ac_power_w is the one of the default system.
+        system_limits = [
+            (
+                [keys[index] for index in indexes],
+                self._installed_ac_capacity_w([planes[index] for index in indexes]),
+            )
+            for indexes in self._layout.others.values()
+        ]
 
-        def limit(frame: pd.DataFrame) -> pd.DataFrame:
-            total = frame.sum(axis=1, min_count=len(keys))
+        def cap(frame: pd.DataFrame, system_keys: list[str], limit_w: float) -> pd.DataFrame:
+            total = frame.sum(axis=1, min_count=len(system_keys))
             factor = (
-                (capacity / total).clip(upper=1).fillna(1)
-                if capacity > 0
+                (limit_w / total).clip(upper=1).fillna(1)
+                if limit_w > 0
                 else pd.Series(1.0, index=frame.index)
             )
             return frame.mul(factor, axis=0)
+
+        def limit(frame: pd.DataFrame) -> pd.DataFrame:
+            if not system_limits:
+                return cap(frame, keys, capacity)
+            frame = frame.copy()
+            for system_keys, limit_w in [(default_keys, capacity), *system_limits]:
+                frame[system_keys] = cap(frame[system_keys], system_keys, limit_w)
+            return frame
 
         candidates = {method: limit(frame) for method, frame in candidates.items()}
         long_candidates, members, long_dc = self._long_candidates(
@@ -1371,7 +1428,7 @@ class PVForecastAdaptiveAkkudoktor(
         }
         long_active = pd.Series(0.0, index=future_index)
         for group, learning_keys in self._groups().items():
-            group_keys = keys if self._settings.total_measurement_key else learning_keys
+            group_keys = self._physical_keys(learning_keys)
             for timestamp in future_index:
                 bucket = lead_bucket((timestamp - issue).total_seconds() / 60)
                 method = (
@@ -1393,10 +1450,10 @@ class PVForecastAdaptiveAkkudoktor(
                     ]
                     long_active.loc[timestamp] = 1.0
         chosen = limit(chosen)
-        adaptive = chosen.sum(axis=1, min_count=len(keys))
-        local = candidates["local"].sum(axis=1, min_count=len(keys))
-        base = candidates["calibrated"].sum(axis=1, min_count=len(keys))
-        ref_keys = keys if self._settings.total_measurement_key and references else references
+        adaptive = chosen[default_keys].sum(axis=1, min_count=len(default_keys))
+        local = candidates["local"][default_keys].sum(axis=1, min_count=len(default_keys))
+        base = candidates["calibrated"][default_keys].sum(axis=1, min_count=len(default_keys))
+        ref_keys = self._physical_keys(references)
         ref_local = (
             candidates["local"][ref_keys].sum(axis=1, min_count=len(ref_keys))
             if ref_keys
@@ -1427,25 +1484,21 @@ class PVForecastAdaptiveAkkudoktor(
                 reference_adaptive_w=float(ref_adaptive.loc[timestamp]),
                 reference_sky_w=float(ref_sky.loc[timestamp]),
                 plane_raw={key: float(raw.loc[timestamp, key]) for key in keys},
-                plant_solar_w=float(long_candidates["solar"].loc[timestamp].sum()),
-                plant_weather_w=float(long_candidates["weather"].loc[timestamp].sum()),
+                plant_solar_w=float(long_candidates["solar"].loc[timestamp, default_keys].sum()),
+                plant_weather_w=float(
+                    long_candidates["weather"].loc[timestamp, default_keys].sum()
+                ),
                 algorithm_version=2,
                 groups={
                     group: {
                         **{
                             method: float(
-                                frame.loc[
-                                    timestamp,
-                                    keys if self._settings.total_measurement_key else group_keys,
-                                ].sum()
+                                frame.loc[timestamp, self._physical_keys(group_keys)].sum()
                             )
                             for method, frame in candidates.items()
                         },
                         "selected": float(
-                            chosen.loc[
-                                timestamp,
-                                keys if self._settings.total_measurement_key else group_keys,
-                            ].sum()
+                            chosen.loc[timestamp, self._physical_keys(group_keys)].sum()
                         ),
                     }
                     for group, group_keys in self._groups().items()
@@ -1471,11 +1524,11 @@ class PVForecastAdaptiveAkkudoktor(
             if self._settings.total_measurement_key:
                 total_key = self._settings.total_measurement_key
                 plane_candidates[total_key] = {
-                    method: sum(row[method] for row in plane_candidates.values())
+                    method: sum(plane_candidates[key][method] for key in default_keys)
                     for method in ("calibrated", "solar", "weather", "sky")
                 }
                 for row in member_values.values():
-                    row[total_key] = sum(row.values())
+                    row[total_key] = sum(row[key] for key in default_keys)
             long_snapshots.append(
                 (
                     timestamp,
@@ -1487,12 +1540,24 @@ class PVForecastAdaptiveAkkudoktor(
                     ),
                 )
             )
+            plane_values = {
+                key: round(float(value), 1)
+                for key, value in self._plane_values(
+                    [float(chosen.loc[timestamp, key]) for key in keys],
+                    [float(chosen_dc.loc[timestamp, key]) for key in keys],
+                ).items()
+                if key not in ("pvforecast_ac_power", "pvforecast_dc_power")
+                and not math.isnan(value)
+            }
             records.append(
                 (
                     to_datetime(timestamp.to_pydatetime()),
                     {
+                        **plane_values,
                         "pvforecast_ac_power": round(power, 1),
-                        "pvforecast_dc_power": round(float(chosen_dc.loc[timestamp].sum()), 1),
+                        "pvforecast_dc_power": round(
+                            float(chosen_dc.loc[timestamp, default_keys].sum()), 1
+                        ),
                         "pvforecast_adaptive_raw_ac_power": round(values["plant_raw_w"], 1),
                         "pvforecast_adaptive_calibrated_ac_power": round(
                             values["plant_calibrated_w"], 1

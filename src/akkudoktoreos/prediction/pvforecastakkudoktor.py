@@ -456,12 +456,11 @@ class PVForecastAkkudoktor(PVForecastAkkudoktorLocal[PVForecastAkkudoktorDataRec
             if compare_datetimes(dt, self.ems_start_datetime.start_of("day")).lt:
                 continue
 
-            sum_dc_power = sum(value.dcPower for value in forecast_values)
-            sum_ac_power = sum(value.power for value in forecast_values)
-
             data = {
-                "pvforecast_dc_power": sum_dc_power,
-                "pvforecast_ac_power": sum_ac_power,
+                **self._plane_values(
+                    [value.power for value in forecast_values],
+                    [value.dcPower for value in forecast_values],
+                ),
                 "pvforecastakkudoktor_wind_speed_10m": forecast_values[0].windspeed_10m,
                 "pvforecastakkudoktor_temp_air": forecast_values[0].temperature,
             }

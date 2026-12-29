@@ -21,7 +21,7 @@ Note on conventions:
 
 import math
 import re
-from typing import Any, Optional
+from typing import Any, ClassVar, Optional
 
 import pendulum
 import requests
@@ -56,6 +56,8 @@ class PVForecastForecastSolarCommonSettings(SettingsBaseModel):
 
 class PVForecastForecastSolar(PVForecastProvider):
     """Fetch and process PV forecast data from the Forecast.Solar API."""
+
+    supports_systems: ClassVar[bool] = True
 
     @classmethod
     def provider_id(cls) -> str:
@@ -208,18 +210,33 @@ class PVForecastForecastSolar(PVForecastProvider):
         # Align before adding: planes can have different sunrise/sunset timestamps.
         # Missing coverage on any plane must not become a valid partial plant forecast.
         stamps = sorted({stamp for power in plane_power for stamp in power})
+        default = self._layout.default
         summed = {
             to_datetime(stamp, in_timezone="UTC").isoformat(): sum(
-                power.get(stamp, math.nan) for power in plane_power
+                plane_power[index].get(stamp, math.nan) for index in default
             )
             for stamp in stamps
         }
-        if not any(math.isfinite(power) for power in summed.values()):
+        plane_watts = {
+            to_datetime(stamp, in_timezone="UTC").isoformat(): [
+                power.get(stamp, math.nan) for power in plane_power
+            ]
+            for stamp in stamps
+        }
+        # Without planes of the default system, the forecast is that of the other systems.
+        checked = summed.values() if default else (sum(values) for values in plane_watts.values())
+        if not any(math.isfinite(power) for power in checked):
             # Raise here, so that the answer is not cached.
             raise ValueError("The answer of the Forecast.Solar API holds no PV forecast values.")
 
         self.update_datetime = to_datetime(in_timezone=self.config.general.timezone)
-        return {"timezone": "UTC", "watts": summed}
+        return {
+            "timezone": "UTC",
+            # Power of the default PV system
+            "watts": summed,
+            # Power of each plane, at the same times
+            "plane_watts": plane_watts,
+        }
 
     async def _update_data(self, force_update: Optional[bool] = False) -> None:
         """Update forecast data in the PVForecastDataRecord format."""
@@ -237,6 +254,8 @@ class PVForecastForecastSolar(PVForecastProvider):
             start = min(self._to_utc_datetime(ts, timezone) for ts in watts)
             await self.delete_by_datetime(start_datetime=None if legacy else start)
 
+        # An answer cached by a former version holds no power per plane.
+        plane_watts = body.get("plane_watts") or {}
         count = 0
         for ts, power_w in sorted(watts.items()):
             try:
@@ -245,10 +264,12 @@ class PVForecastForecastSolar(PVForecastProvider):
                 logger.warning(f"Forecast.Solar: skipping unparseable timestamp {ts!r}: {e}")
                 continue
             value = float(power_w)
-            await self.update_value(
-                date,
-                {"pvforecast_ac_power": value, "pvforecast_dc_power": value},
-            )
+            values: dict[str, float] = {}
+            if ts in plane_watts:
+                plane_power = [float(power) for power in plane_watts[ts]]
+                values = self._plane_values(plane_power, plane_power)
+            values.update({"pvforecast_ac_power": value, "pvforecast_dc_power": value})
+            await self.update_value(date, values)
             count += 1
 
         logger.debug(f"Updated pvforecast from Forecast.Solar with {count} entries.")

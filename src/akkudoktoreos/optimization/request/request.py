@@ -51,6 +51,8 @@ from akkudoktoreos.optimization.searchsettings import SearchEffort
 from akkudoktoreos.optimization.solutionmodel import PlanningWarning
 from akkudoktoreos.optimization.terminalvalue import trailing_window
 from akkudoktoreos.prediction.presence import PresenceAbsence
+from akkudoktoreos.prediction.pvforecast import pvforecast_provider_supports_systems
+from akkudoktoreos.prediction.pvforecastabc import PVForecastDataRecord
 
 # Whether the planning has warned about a missing feed-in tariff provider in this process.
 _feed_in_default_warned = False
@@ -175,6 +177,7 @@ class PlanningRequest(ConfigMixin, MeasurementMixin, PredictionMixin, PydanticBa
         forecasts, forecast_warnings = await self._forecasts(
             grid, predictions_updated=predictions_updated
         )
+        pv_series = await self._pv_series(grid, forecasts)
         devices = await DeviceResolver(
             grid,
             dict(self.soc),
@@ -215,6 +218,7 @@ class PlanningRequest(ConfigMixin, MeasurementMixin, PredictionMixin, PydanticBa
             thermal=tuple(thermal),
             appliance_inputs=tuple(devices.appliance_inputs),
             warnings=tuple(forecast_warnings) + tuple(devices.warnings) + tuple(warnings),
+            pv_series_wh=pv_series,
         )
 
     async def _forecasts(
@@ -262,6 +266,40 @@ class PlanningRequest(ConfigMixin, MeasurementMixin, PredictionMixin, PydanticBa
         if supplied.feed_in_tariff_per_wh is None and self.config.feedintariff.provider is None:
             tariffs = _without_remuneration(tariffs)
         return slice_forecasts(grid, pv, load, prices, tariffs), warnings
+
+    async def _pv_series(
+        self, grid: TimeGrid, forecasts: Forecasts
+    ) -> tuple[tuple[str, np.ndarray], ...]:
+        """Read the PV energy per plane and per other PV system for the prediction frame.
+
+        Only for the report: the planning uses ``pvforecast_ac_power``. Missing values stay
+        NaN and a series that cannot be read is left out, so neither stops the planning. There
+        are none from a provider that forecasts only the whole plant, nor with a supplied PV
+        forecast: the planes of the prediction would not match it.
+
+        Returns:
+            Pairs of prediction frame column (``pvforecast_plane_<plane>_ac_energy_wh`` …) and
+            energy per slot of the control horizon [Wh].
+        """
+        provider = self.config.pvforecast.provider
+        if self.forecasts.pv_forecast_wh is not None or not (
+            provider and pvforecast_provider_supports_systems(provider)
+        ):
+            return ()
+        start = grid.first
+        stop = start + forecasts.control_slots
+        result: list[tuple[str, np.ndarray]] = []
+        for key in PVForecastDataRecord.configured_data_keys():
+            try:
+                values = await read_series(self.prediction, grid, key, energy=True)
+            except Exception as e:
+                logger.warning(f"PV series '{key}' left out of the prediction frame: {e}")
+                continue
+            part = np.full(stop - start, np.nan)
+            window = np.asarray(values[start:stop], dtype=float)
+            part[: len(window)] = window
+            result.append((key.removesuffix("_power") + "_energy_wh", part))
+        return tuple(result)
 
     def _problem(
         self,

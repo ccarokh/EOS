@@ -34,7 +34,7 @@ import math
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Any, Literal, Optional, Self
+from typing import Any, ClassVar, Literal, Optional, Self
 
 import numpy as np
 import pandas as pd
@@ -47,6 +47,8 @@ from akkudoktoreos.config.configabc import SettingsBaseModel
 from akkudoktoreos.measurement.measurement import MeterPeriod
 from akkudoktoreos.prediction.predictionabc import REQUEST_CACHE_TTL, cache_request
 from akkudoktoreos.prediction.pvforecastabc import (
+    PLANE_KEY,
+    SYSTEM_KEY,
     PVForecastDataRecordT,
     PVForecastProvider,
 )
@@ -604,6 +606,8 @@ class PVForecastAkkudoktorLocal(PVForecastProvider[PVForecastDataRecordT]):
     # of its intervals have no value.
     _irradiance_gap_reported: Optional[tuple[pd.Timestamp, bool]] = PrivateAttr(default=None)
 
+    supports_systems: ClassVar[bool] = True
+
     @classmethod
     def provider_id(cls) -> str:
         """Return the unique identifier for the PV-Forecast-Provider."""
@@ -1074,15 +1078,25 @@ class PVForecastAkkudoktorLocal(PVForecastProvider[PVForecastDataRecordT]):
             index=weather.index,
         )
 
+        # The totals, the calibration and the snow are those of the default PV system: the PV
+        # meter measures it. The planes of another system keep the clean-module model power.
+        layout = self._layout
         total_dc = pd.Series(0.0, index=weather.index)
         total_ac = pd.Series(0.0, index=weather.index)
         plane_ac: list[np.ndarray] = []
         plane_poa: list[np.ndarray] = []
         plane_tilt: list[np.ndarray] = []
-        for plane in self.config.pvforecast.planes or []:
+        raw_planes: dict[str, np.ndarray] = {}
+        for number, plane in enumerate(self.config.pvforecast.planes or []):
             dc_power, ac_power, poa_global = self._plane_power_and_poa(
                 plane, weather, solpos, dni_extra, airmass
             )
+            for kind, power in (("ac", ac_power), ("dc", dc_power)):
+                raw_planes[PLANE_KEY.format(plane=layout.ids[number], kind=kind)] = (
+                    power.reindex(weather.index).fillna(0.0).to_numpy(float)
+                )
+            if layout.systems[number] is not None:
+                continue
             total_dc = total_dc.add(dc_power, fill_value=0.0)
             total_ac = total_ac.add(ac_power, fill_value=0.0)
             if settings.snow_enabled:
@@ -1116,6 +1130,7 @@ class PVForecastAkkudoktorLocal(PVForecastProvider[PVForecastDataRecordT]):
             frame.index = pd.DatetimeIndex(frame.index) - interval
 
         raw_ac = frame["ac_power"].to_numpy(dtype=float).copy()
+        raw_dc = frame["dc_power"].to_numpy(dtype=float).copy()
         # Calibration and snow feedback share one scan of the PV meter readings.
         pv_window: Optional[MeterPeriod] = None
         if (
@@ -1159,20 +1174,72 @@ class PVForecastAkkudoktorLocal(PVForecastProvider[PVForecastDataRecordT]):
                 pv_window,
                 snow_grid,
             )
-        frame.loc[irradiance_unknown, ["dc_power", "ac_power"]] = np.nan
+        if calibrate:
+            frame = self._with_plane_power(frame, raw_planes, raw_dc, raw_ac)
+        plane_keys = [key for key in frame.columns if key in layout.keys()]
+        frame.loc[irradiance_unknown, ["dc_power", "ac_power", *plane_keys]] = np.nan
+        return frame
+
+    def _with_plane_power(
+        self,
+        frame: pd.DataFrame,
+        raw_planes: dict[str, np.ndarray],
+        raw_dc: np.ndarray,
+        raw_ac: np.ndarray,
+    ) -> pd.DataFrame:
+        """Add the power per plane and per other PV system to the frame.
+
+        The calibration and the snow change the total of the default PV system per row. Its
+        planes get their share of that total in proportion to their model power; the planes
+        of another system keep their model power.
+
+        Args:
+            frame: The frame with the totals of the default system.
+            raw_planes: Model power of each plane by its record key.
+            raw_dc: Model DC power of the default system per row.
+            raw_ac: Model AC power of the default system per row.
+
+        Returns:
+            The frame with the record keys of the planes and of the other systems.
+        """
+        layout = self._layout
+        with np.errstate(divide="ignore", invalid="ignore"):
+            scale = {
+                "ac": np.where(raw_ac > 0.0, frame["ac_power"].to_numpy(float) / raw_ac, 1.0),
+                "dc": np.where(raw_dc > 0.0, frame["dc_power"].to_numpy(float) / raw_dc, 1.0),
+            }
+        frame = frame.copy()
+        for number, plane in enumerate(layout.ids):
+            for kind in ("ac", "dc"):
+                key = PLANE_KEY.format(plane=plane, kind=kind)
+                factor = scale[kind] if layout.systems[number] is None else 1.0
+                frame[key] = raw_planes[key] * factor
+        for system, numbers in layout.others.items():
+            for kind in ("ac", "dc"):
+                frame[SYSTEM_KEY.format(system=system, kind=kind)] = sum(
+                    frame[PLANE_KEY.format(plane=layout.ids[number], kind=kind)]
+                    for number in numbers
+                )
         return frame
 
     # ------------------------------------------------------------ calibration
 
-    def _installed_ac_capacity_w(self) -> float:
-        """Rough installed AC capacity, used only to threshold near-zero intervals."""
+    def _installed_ac_capacity_w(self, planes: Optional[list[Any]] = None) -> float:
+        """Rough installed AC capacity of the default PV system, or of the given planes.
+
+        Used to threshold near-zero intervals and to limit the AC power of a PV system.
+        """
         total = 0.0
-        for plane in self.config.pvforecast.planes or []:
+        for plane in self._default_planes() if planes is None else planes:
             if plane.inverter_paco is not None:
                 total += float(plane.inverter_paco)
             elif plane.peakpower is not None:
                 total += float(plane.peakpower) * 1000.0
         return total
+
+    def _default_planes(self) -> list[Any]:
+        """The planes of the default PV system, the one the PV meter measures."""
+        return [plane for plane in self.config.pvforecast.planes or [] if plane.system is None]
 
     def _plant_peak_power_w(self) -> float:
         """Plant output limit per plane: the smaller of module peak power and inverter.
@@ -1181,7 +1248,7 @@ class PVForecastAkkudoktorLocal(PVForecastProvider[PVForecastDataRecordT]):
         the summed inverter rating far too large to judge what a plant can deliver.
         """
         total = 0.0
-        for plane in self.config.pvforecast.planes or []:
+        for plane in self._default_planes():
             limits = [
                 float(value)
                 for value in (
@@ -2169,7 +2236,7 @@ class PVForecastAkkudoktorLocal(PVForecastProvider[PVForecastDataRecordT]):
         last = values[-1][0]
         slot = last - values[-2][0] if len(values) > 1 else to_duration("1 hour")
         await self._drop_off_grid_records([date_time for date_time, _ in values])
-        for key in values[0][1]:
+        for key in dict.fromkeys(key for _, data in values for key in data):
             await self.key_delete_by_datetime(key, start_datetime=start, end_datetime=last + slot)
         for date_time, data in values:
             await self.update_value(date_time, data)
@@ -2235,7 +2302,10 @@ class PVForecastAkkudoktorLocal(PVForecastProvider[PVForecastDataRecordT]):
             logger.warning("Open-Meteo returned no weather rows for local pvforecast.")
             return
 
-        frame = frame[["dc_power", "ac_power"]].rename(columns=lambda name: "pvforecast_" + name)
+        plane_keys = [key for key in self._layout.keys() if key in frame.columns]
+        frame = frame[["dc_power", "ac_power", *plane_keys]].rename(
+            columns=lambda name: name if name in plane_keys else "pvforecast_" + name
+        )
         unknown = frame["pvforecast_ac_power"].isna()
         if unknown.any():
             # Keep what an earlier forecast says there; without one the value stays missing.
@@ -2245,14 +2315,19 @@ class PVForecastAkkudoktorLocal(PVForecastProvider[PVForecastDataRecordT]):
                     continue
                 held.index = pd.DatetimeIndex(held.index).tz_convert("UTC")
                 frame[key] = frame[key].fillna(held[~held.index.duplicated()].astype(float))
-        self._report_irradiance_gap(unknown, missing=frame.isna().any(axis=1))
-        frame = frame.dropna()
+        totals = ["pvforecast_dc_power", "pvforecast_ac_power"]
+        self._report_irradiance_gap(unknown, missing=frame[totals].isna().any(axis=1))
+        frame = frame.dropna(subset=totals)
 
         await self._replace_forecast(
             [
                 (
                     to_datetime(pd.Timestamp(str(timestamp)).to_pydatetime()),
-                    {str(key): round(float(value), 1) for key, value in row.items()},
+                    {
+                        str(key): round(float(value), 1)
+                        for key, value in row.items()
+                        if key in totals or pd.notna(value)
+                    },
                 )
                 for timestamp, row in frame.iterrows()
             ]

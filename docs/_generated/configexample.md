@@ -520,6 +520,7 @@
            "planes": [
                {
                    "name": null,
+                   "system": null,
                    "measurement_key": null,
                    "nowcast_reference": false,
                    "curtailment_sensitive": false,
@@ -552,6 +553,7 @@
                },
                {
                    "name": null,
+                   "system": null,
                    "measurement_key": null,
                    "nowcast_reference": false,
                    "curtailment_sensitive": false,

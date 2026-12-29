@@ -184,7 +184,7 @@ _REPORTED_CONFIG_FIELDS = {
         "inverter_paco learning_guard_key learning_guard_max learning_guard_max_gap_seconds loss "
         "measurement_key module_model modules_per_string mountingplace nowcast_reference "
         "optimal_surface_tilt optimalangles parameters_estimated peakpower pvtechchoice "
-        "strings_per_inverter surface_azimuth surface_tilt trackingtype"
+        "strings_per_inverter surface_azimuth surface_tilt system trackingtype"
     ),
     "PredictionCommonSettings": "historic_hours hours",
     "PresenceCommonSettings": (

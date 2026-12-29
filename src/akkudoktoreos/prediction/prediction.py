@@ -185,6 +185,22 @@ def prediction_provider_ids(provider_type: type) -> list[str]:
     ]
 
 
+def prediction_provider_classes(provider_type: type) -> list[type]:
+    """Return the classes of all prediction providers of a kind.
+
+    Args:
+        provider_type: Provider base class of the kind, e.g. ``WeatherProvider``.
+
+    Returns:
+        The provider classes derived from ``provider_type``.
+    """
+    return [
+        provider_class
+        for provider_class in get_args(PredictionProviderType)
+        if issubclass(provider_class, provider_type)
+    ]
+
+
 def prediction_providers() -> list[PredictionProviderType]:
     """Return list of prediction providers.
 

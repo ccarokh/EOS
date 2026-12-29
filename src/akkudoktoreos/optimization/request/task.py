@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass, field
 
+import numpy as np
+
 from akkudoktoreos.devices.appliancescheduling import AppliancePlanInput
 from akkudoktoreos.optimization.kernel.problem import PlanningProblem
 from akkudoktoreos.optimization.objective import ObjectiveSettings
@@ -30,6 +32,9 @@ class PlanningTask:
         thermal: The thermal devices with the comfort bands they were built from.
         warnings: Parts the request left out or adjusted (heat pumps that could not be set up,
             a vehicle deadline moved to the first slot), copied into the solution.
+        pv_series_wh: PV energy per plane and per other PV system over the control horizon,
+            as pairs of prediction frame column and energy per slot [Wh], NaN where missing.
+            Only reported; the planning uses ``forecasts.pv_wh``.
     """
 
     problem: PlanningProblem
@@ -46,3 +51,4 @@ class PlanningTask:
     thermal: tuple[ThermalDeviceInfo, ...] = field(default_factory=tuple)
     appliance_inputs: tuple[AppliancePlanInput, ...] = ()
     warnings: tuple[PlanningWarning, ...] = ()
+    pv_series_wh: tuple[tuple[str, np.ndarray], ...] = ()

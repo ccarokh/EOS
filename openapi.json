@@ -16204,7 +16204,7 @@
           },
           "prediction": {
             "$ref": "#/components/schemas/PydanticDateTimeDataFrame",
-            "description": "Datetime data frame with time series prediction data per optimization interval. The first interval holds the energy of the whole interval, also if the run started within it: - pvforecast_ac_energy_wh: PV energy prediction (positive) in wh - loadforecast_energy_wh: Load energy prediction in wh - elec_price_amt_kwh: Electricity price prediction in money per kwh - feed_in_tariff_amt_kwh: Feed in tariff prediction in money per kwh - weather_air_temp_celcius: Outdoor temperature in \u00b0C (only with a planned heat source) - <source-id>_planned_heat_w, <source-id>_planned_electric_w: Planned heat and electric power of a heat source in w - <source-id>_room_temperature_c: Planned room temperature in \u00b0C - <source-id>_presence_probability, <source-id>_presence_comfort_weight: Chance of presence and weight of the comfort, only with a presence forecast."
+            "description": "Datetime data frame with time series prediction data per optimization interval. The first interval holds the energy of the whole interval, also if the run started within it: - pvforecast_ac_energy_wh: PV energy prediction (positive) in wh of the default PV system, the one the optimization plans with - pvforecast_plane_<plane>_ac_energy_wh, pvforecast_plane_<plane>_dc_energy_wh: AC and DC PV energy of each plane in wh, only from a provider that forecasts each plane; missing values are null - pvforecast_system_<system>_ac_energy_wh, pvforecast_system_<system>_dc_energy_wh: AC and DC PV energy of another PV system (`pvforecast.planes[].system`) in wh - loadforecast_energy_wh: Load energy prediction in wh - elec_price_amt_kwh: Electricity price prediction in money per kwh - feed_in_tariff_amt_kwh: Feed in tariff prediction in money per kwh - weather_air_temp_celcius: Outdoor temperature in \u00b0C (only with a planned heat source) - <source-id>_planned_heat_w, <source-id>_planned_electric_w: Planned heat and electric power of a heat source in w - <source-id>_room_temperature_c: Planned room temperature in \u00b0C - <source-id>_presence_probability, <source-id>_presence_comfort_weight: Chance of presence and weight of the comfort, only with a presence forecast."
           },
           "solution": {
             "$ref": "#/components/schemas/PydanticDateTimeDataFrame",
@@ -18087,6 +18087,25 @@
             "description": "Readable PV string name.",
             "examples": [
               null
+            ]
+          },
+          "system": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[a-z0-9_]+$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System",
+            "description": "PV system of the plane, e.g. a second system with its own battery that charges through DC solar chargers. Unset: the default system, the one the optimization plans with (`pvforecast_ac_power`). The planes of another system get their own forecast `pvforecast_system_<system>_ac_power` and do not count for the default system. Lower case letters, digits and underscores.",
+            "examples": [
+              null,
+              "island"
             ]
           },
           "measurement_key": {
